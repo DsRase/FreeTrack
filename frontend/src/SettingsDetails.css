@@ -1,0 +1,18 @@
+.settings-details { display: grid; gap: 1rem; margin-top: 1rem; }
+.settings-details-section { padding: 1.25rem; min-width: 0; }
+.settings-details-section h2, .settings-details-section h3 { margin: 0 0 1rem; }
+.settings-details-form { display: grid; gap: .75rem; margin-top: 1rem; }
+.settings-details-form label, .settings-details-replacement label { display: grid; gap: .3rem; }
+.settings-details-form input:not([type="color"]), .settings-details-form select, .settings-details-replacement select { width: 100%; max-width: 28rem; }
+.settings-details-form button, .settings-details-list button, .settings-details-replacement button, .settings-details-secret button { margin-right: .4rem; }
+.settings-details-list { list-style: none; padding: 0; margin: 0; }
+.settings-details-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .5rem 0; }
+.settings-details-list li span { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.settings-details-colors { display: flex; flex-wrap: wrap; gap: 1rem; }
+.settings-details-colors input { width: 4rem; height: 2.5rem; }
+.settings-details-preview { padding: 1rem; border-radius: .5rem; }
+.settings-details-preview div { margin-top: .5rem; padding: 1rem; }
+.settings-details-preview span { display: inline-block; border: 2px solid; padding: .2rem .5rem; }
+.settings-details-error, .settings-details-secret, .settings-details-replacement { padding: 1rem; border: 1px solid currentColor; border-radius: .5rem; }
+.settings-details-secret code { display: block; overflow-wrap: anywhere; margin: .5rem 0; }
+.settings-details-replacement { display: grid; gap: .5rem; }

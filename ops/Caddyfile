@@ -1,0 +1,25 @@
+{$CADDY_SITE:http://localhost:80} {
+    request_body {
+        max_size 12MB
+    }
+    header {
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+        -Server
+    }
+    @https protocol https
+    header @https Strict-Transport-Security "max-age=31536000"
+    handle /api/* {
+        reverse_proxy app:8000
+    }
+    handle /health/* {
+        reverse_proxy app:8000
+    }
+    handle {
+        root * /srv
+        try_files {path} /index.html
+        file_server
+    }
+}
