@@ -1,6 +1,7 @@
 """Private image attachments and retryable object cleanup."""
 import io
 import os
+import struct
 import warnings
 from datetime import datetime, timedelta, timezone
 
@@ -52,7 +53,10 @@ def image_bytes(data):
                 if fmt not in FORMATS or image.width * image.height > MAX_PIXELS:
                     raise ValueError('unsupported image')
                 image.load()
-                image = ImageOps.exif_transpose(image)
+                try:
+                    image = ImageOps.exif_transpose(image)
+                except (SyntaxError, ValueError, OSError, TypeError, struct.error):
+                    pass
                 image = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
                 clean = Image.frombytes(image.mode, image.size, image.tobytes())
                 result = io.BytesIO()

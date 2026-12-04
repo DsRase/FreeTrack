@@ -81,7 +81,7 @@ export function parseQuickInput(raw, lookup = {}, timezone = 'UTC', now = new Da
   const metadata = {}, errors = [], removed = [];
   for (const token of tokens(raw)) {
     if (token.unclosed) { errors.push(error(token, 'unclosed_quote')); continue; }
-    if (!token.key) continue;
+    if (!token.key || /^\d{1,2}:\d{2}$/.test(token.source)) continue;
     const key = keys[token.key];
     if (!key || (!lists[key] && key !== 'date' && key !== 'time')) { errors.push(error(token, 'unknown_key')); continue; }
     removed.push([token.start, token.end]);
@@ -118,4 +118,10 @@ export function parseQuickInput(raw, lookup = {}, timezone = 'UTC', now = new Da
     content = content.slice(0, match.index);
   }
   return {title:content.trim().replace(/\s+/g, ' '), recurrence, metadata, errors};
+}
+
+export function calendarRange(from, to) {
+  const start = Date.parse(from), end = Date.parse(to) + 60000;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 366 * 86400000) return null;
+  return {from_at: new Date(start).toISOString(), to_at: new Date(end).toISOString()};
 }

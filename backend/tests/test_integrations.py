@@ -20,6 +20,17 @@ def test_image_is_decoded_and_metadata_removed():
         image_bytes(b'<svg></svg>')
 
 
+def test_image_applies_valid_exif_orientation():
+    source = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new('RGB', (2, 3), 'red').save(source, format='JPEG', exif=exif)
+    data, _ = image_bytes(source.getvalue())
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (3, 2)
+        assert not image.getexif()
+
+
 def test_mcp_rejects_remote_http_before_reading_token(monkeypatch):
     monkeypatch.setenv('FREETRACK_API_URL', 'http://example.com')
     monkeypatch.delenv('FREETRACK_TOKEN_FILE', raising=False)

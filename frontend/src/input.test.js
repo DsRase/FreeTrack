@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSearch, setSearchCondition, parseQuickInput } from './input.js';
+import { parseSearch, setSearchCondition, parseQuickInput, calendarRange } from './input.js';
 
 const lookup = { projects:[{id:'home', title:'Дом и быт'}], types:[], priorities:[], tags:[] };
 test('search combines text, translated conditions and quoted lookup', () => {
@@ -21,4 +21,19 @@ test('weekly input chooses next weekday in owner timezone', () => {
   assert.equal(parsed.metadata.project_id, 'home');
   assert.deepEqual(parsed.recurrence, {start_date:'2026-12-09', weekdays:[1,3], interval_weeks:1, local_time:'18:30', duration_minutes:10, timezone:'Europe/Moscow'});
   assert.deepEqual(parsed.errors, []);
+});
+
+test('quick input accepts English and Russian times but rejects unknown markers', () => {
+  for (const phrase of ['Laundry every Mon at 09:00', 'Стирка каждый пн в 09:00']) {
+    const parsed = parseQuickInput(phrase, lookup, 'UTC', new Date('2026-12-06T00:00:00Z'));
+    assert.deepEqual(parsed.errors, []);
+    assert.equal(parsed.recurrence.local_time, '09:00');
+  }
+  assert.equal(parseQuickInput('Laundry foo:bar', lookup).errors[0].reason, 'unknown_key');
+});
+
+test('bounded list range uses calendar only within its limit', () => {
+  assert.deepEqual(calendarRange('2026-01-01T00:00:00Z', '2026-01-01T23:59:00Z'), {from_at:'2026-01-01T00:00:00.000Z', to_at:'2026-01-02T00:00:00.000Z'});
+  assert.equal(calendarRange('2026-01-01T00:00:00Z', null), null);
+  assert.equal(calendarRange('2026-01-01T00:00:00Z', '2027-01-02T00:00:00Z'), null);
 });

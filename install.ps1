@@ -96,5 +96,5 @@ if ($EnableAutostart) {
 }
 Write-Host 'Данные и конфигурация находятся в ~/.local/share/freetrack внутри FreeTrack WSL.'
 if (-not $EnableAutostart) {
-    Write-Host 'Чтобы запустить приложение, откройте FreeTrack в WSL и выполните: cd ~/.local/share/freetrack && docker compose up -d --build'
+    Write-Host 'Стек запущен. При первом запуске задайте пароль в WSL: cd ~/.local/share/freetrack && docker compose exec app python -m freetrack.cli set-password'
 }

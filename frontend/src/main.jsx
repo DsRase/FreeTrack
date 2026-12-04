@@ -7,7 +7,7 @@ import SeriesFollowing from "./SeriesFollowing.jsx";
 import Templates from "./Templates.jsx";
 import SettingsDetails from "./SettingsDetails.jsx";
 import { Calendar, Gantt, rangeFor } from "./CalendarViews.jsx";
-import { parseSearch, setSearchCondition, parseQuickInput } from "./input.js";
+import { parseSearch, setSearchCondition, parseQuickInput, calendarRange } from "./input.js";
 
 const words = {
   ru: {
@@ -275,6 +275,7 @@ const dateKey = (date) => {
 };
 function App() {
   const [settings, setSettings] = useState(defaults),
+    [timezoneDraft, setTimezoneDraft] = useState(defaults.timezone),
     [session, setSession] = useState(null),
     [password, setPassword] = useState(""),
     [view, setView] = useState("tasks");
@@ -315,6 +316,10 @@ function App() {
   };
   const parsed = parseSearch(query, lookup);
   const quick = parseQuickInput(quickTitle, lookup, settings.timezone);
+  const listRange = parsed.filters.from_at && parsed.filters.to_at && calendarRange(
+    toISO(parsed.filters.from_at.slice(0, 16), settings.timezone),
+    toISO(parsed.filters.to_at.slice(0, 16), settings.timezone),
+  );
   const locale = settings.language === "en" ? "en-GB" : "ru-RU";
   useEffect(() => {
     const root = document.documentElement;
@@ -345,6 +350,7 @@ function App() {
       })
       .then((data) => {
         setSettings(data);
+        setTimezoneDraft(data.timezone);
         request("/themes")
           .then((x) => setThemes(x.items || x))
           .catch(() => {});
@@ -366,15 +372,16 @@ function App() {
           ? toISO(value.slice(0, 16), settings.timezone)
           : String(value),
       );
+    if (listRange) for (const [key, value] of Object.entries(listRange)) params.set(key, value);
     Promise.all([
-      request("/tasks?" + params, { signal: controller.signal }),
+      request((listRange ? "/calendar?" : "/tasks?") + params, { signal: controller.signal }),
       request("/projects?limit=100", { signal: controller.signal }),
       request("/boards?limit=100", { signal: controller.signal }),
       request("/taxonomy?limit=100", { signal: controller.signal }),
     ])
       .then(([a, b, c, d]) => {
         setTasks(a.items);
-        setCursor(a.next_cursor);
+        setCursor(listRange ? (a.items.length < a.total ? a.items.length : null) : a.next_cursor);
         setTotal(a.total);
         setProjects(b.items);
         setBoards(c.items);
@@ -397,21 +404,23 @@ function App() {
     refresh,
     projects.length,
     taxonomy.length,
+    settings.timezone,
   ]);
   async function loadMore() {
     if (!cursor || loading) return;
     const controller = taskController.current;
     setLoading(true);
-    const params = new URLSearchParams({ limit: "50", cursor });
+    const params = new URLSearchParams({ limit: "50", [listRange ? "offset" : "cursor"]: String(cursor) });
     if (parsed.text) params.set("q", parsed.text);
     for (const [key, value] of Object.entries(parsed.filters))
       params.set(key, ["from_at", "to_at"].includes(key)
         ? toISO(value.slice(0, 16), settings.timezone) : String(value));
     try {
-      const page = await request("/tasks?" + params, { signal: controller.signal });
+      if (listRange) for (const [key, value] of Object.entries(listRange)) params.set(key, value);
+      const page = await request((listRange ? "/calendar?" : "/tasks?") + params, { signal: controller.signal });
       if (!controller.signal.aborted) {
         setTasks((items) => [...items, ...page.items]);
-        setCursor(page.next_cursor);
+        setCursor(listRange ? (Number(cursor) + page.items.length < page.total && page.items.length ? Number(cursor) + page.items.length : null) : page.next_cursor);
         setTotal(page.total);
       }
     } catch (e) {
@@ -428,6 +437,9 @@ function App() {
       view === "gantt" ? scale : calendarMode,
       settings.timezone,
     );
+    if (parsed.filters.from_at) range.from_at = new Date(Math.max(Date.parse(range.from_at), Date.parse(toISO(parsed.filters.from_at.slice(0, 16), settings.timezone)))).toISOString();
+    if (parsed.filters.to_at) range.to_at = new Date(Math.min(Date.parse(range.to_at), Date.parse(toISO(parsed.filters.to_at.slice(0, 16), settings.timezone)) + 60000)).toISOString();
+    if (range.from_at >= range.to_at) { setCalendarTasks([]); return () => controller.abort(); }
     const params = new URLSearchParams({ ...range, limit: "200", offset: "0" });
     if (parsed.text) params.set("q", parsed.text);
     for (const [key, value] of Object.entries(parsed.filters))
@@ -567,7 +579,7 @@ function App() {
       }),
     );
   }
-  function applyTemplate(item) {
+  function applyTemplate(item, editing = false) {
     const data = { ...item.data };
     const missing = [];
     for (const [key, values] of [
@@ -596,7 +608,7 @@ function App() {
       )
     )
       return;
-    setModal({ kind: item.kind, ...data, fromTemplate: true });
+    setModal({ kind: item.kind, ...data, fromTemplate: true, template: editing ? item : null });
   }
   async function act(fn) {
     setBusy(true);
@@ -622,7 +634,9 @@ function App() {
       csrf = result.csrf_token;
       setSession(true);
       setPassword("");
-      setSettings(await request("/settings"));
+      const currentSettings = await request("/settings");
+      setSettings(currentSettings);
+      setTimezoneDraft(currentSettings.timezone);
       const available = await request("/themes");
       setThemes(available.items || available);
     });
@@ -632,6 +646,7 @@ function App() {
     const f = e.currentTarget,
       form = new FormData(f),
       data = Object.fromEntries(form);
+    data.tags = form.getAll("tags");
     const recurrenceEnabled = data.repeat === "yes";
     const recurrenceDays = form.getAll("repeat_day").map(Number);
     const recurrenceData = {
@@ -640,7 +655,7 @@ function App() {
       interval_weeks: Number(data.repeat_interval),
       local_time: data.repeat_time,
       duration_minutes: Number(data.repeat_duration),
-      timezone: settings.timezone,
+      timezone: modal.recurrence?.timezone || settings.timezone,
     };
     if (data.repeat_count) recurrenceData.count = Number(data.repeat_count);
     if (data.repeat_until) recurrenceData.until_date = data.repeat_until;
@@ -657,7 +672,7 @@ function App() {
       }
       data.title = quick.title;
       if (quick.recurrence) data.recurrence = quick.recurrence;
-      for (const key of ["project_id", "type_id", "priority_id", "tags"])
+      for (const key of ["project_id", "type_id", "priority_id"])
         if (quick.metadata[key]) {
           if (data[key] && data[key] !== quick.metadata[key]) {
             setError(
@@ -669,6 +684,22 @@ function App() {
           }
           data[key] = quick.metadata[key];
         }
+    }
+    if (!modal.id && useQuick && quick.metadata.tags) {
+      data.tags = [...new Set([...data.tags, ...quick.metadata.tags])];
+    }
+    if (!modal.id && useQuick && !quick.recurrence && quick.metadata.date) {
+      if (data.start_at || data.end_at || recurrenceEnabled) {
+        setError(settings.language === "ru" ? "Дата быстрого ввода противоречит форме" : "Quick input date conflicts with the form");
+        return;
+      }
+      data.start_at = `${quick.metadata.date}T${quick.metadata.time || "09:00"}`;
+      const end = new Date(data.start_at + ":00Z");
+      end.setUTCMinutes(end.getUTCMinutes() + 10);
+      data.end_at = end.toISOString().slice(0, 16);
+    } else if (!modal.id && useQuick && !quick.recurrence && quick.metadata.time && !quick.metadata.date) {
+      setError(settings.language === "ru" ? "Укажите дату начала" : "Specify a start date");
+      return;
     }
     if (recurrenceEnabled) {
       if (data.recurrence) {
@@ -703,7 +734,13 @@ function App() {
     data.project_id = data.project_id || null;
     data.priority_id = data.priority_id || null;
     if (!data.type_id) delete data.type_id;
-    if (!modal.id && modal.fromTemplate && modal.tags) data.tags = modal.tags;
+    if (modal.template) {
+      const title = window.prompt(settings.language === "ru" ? "Название шаблона" : "Template name", modal.template.title);
+      if (!title?.trim()) return;
+      const templateData = Object.fromEntries(["title", "description", "project_id", "type_id", "priority_id", "tags", "recurrence"].filter((key) => data[key] != null).map((key) => [key, data[key]]));
+      if (await act(() => request(`/templates/${modal.template.id}`, {method: "PATCH", body: JSON.stringify({title, data: templateData, version: modal.template.version})}))) setModal(null);
+      return;
+    }
     if (modal.id) data.version = modal.version;
     if (
       await act(() =>
@@ -731,6 +768,12 @@ function App() {
   async function saveProject(e) {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.currentTarget));
+    if (modal.template) {
+      const title = window.prompt(settings.language === "ru" ? "Название шаблона" : "Template name", modal.template.title);
+      if (!title?.trim()) return;
+      if (await act(() => request(`/templates/${modal.template.id}`, {method: "PATCH", body: JSON.stringify({title, data, version: modal.template.version})}))) setModal(null);
+      return;
+    }
     if (modal.id) data.version = modal.version;
     if (
       await act(() =>
@@ -787,9 +830,9 @@ function App() {
   };
   const changeStatus = (task, value) =>
     act(() =>
-      request("/tasks/" + task.id, {
+      request(task.series_id ? `/series/${task.series_id}/occurrences/${task.occurrence_date}` : "/tasks/" + task.id, {
         method: "PATCH",
-        body: JSON.stringify({ status: value, version: task.version }),
+        body: JSON.stringify(task.series_id ? { scope: "one", status: value } : { status: value, version: task.version }),
       }),
     );
   const filters = (
@@ -885,7 +928,7 @@ function App() {
     </div>
   );
   const taskRow = (task) => (
-    <div className="task-row" key={task.id}>
+    <div className="task-row" key={task.series_id ? `${task.series_id}:${task.occurrence_date}` : task.id}>
       <button
         className={"status-dot " + task.status}
         title={t(task.status)}
@@ -1764,6 +1807,7 @@ function App() {
               request={request}
               language={settings.language}
               onApply={applyTemplate}
+              onEdit={(item) => applyTemplate(item, true)}
               refresh={refresh}
             />
           )}
@@ -1773,12 +1817,13 @@ function App() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await act(() =>
-                    request("/settings", {
+                  await act(async () => {
+                    const saved = await request("/settings", {
                       method: "PUT",
-                      body: JSON.stringify(settings),
-                    }),
-                  );
+                      body: JSON.stringify({ ...settings, timezone: timezoneDraft }),
+                    });
+                    setSettings((current) => ({ ...current, timezone: saved.timezone }));
+                  });
                 }}
               >
                 <label>
@@ -1797,10 +1842,8 @@ function App() {
                   {t("timezone")}
                   <input
                     required
-                    value={settings.timezone}
-                    onChange={(e) =>
-                      setSettings({ ...settings, timezone: e.target.value })
-                    }
+                    value={timezoneDraft}
+                    onChange={(e) => setTimezoneDraft(e.target.value)}
                     list="timezones"
                   />
                   <datalist id="timezones">
@@ -1845,6 +1888,7 @@ function App() {
                     request("/themes"),
                   ]);
                   setSettings(current);
+                  setTimezoneDraft(current.timezone);
                   setThemes(available.items || available);
                   reload();
                 }}
@@ -1896,7 +1940,7 @@ function App() {
               </p>
             )}
             {modal.kind === "task" ? (
-              <form onSubmit={saveTask}>
+              <form key={modal.id || modal.template?.id || "new-task"} onSubmit={saveTask}>
                 {modal.series_id && (
                   <p className="alert">
                     {settings.language === "ru"
@@ -2007,6 +2051,10 @@ function App() {
                       ))}
                     </select>
                   </label>
+                  <fieldset>
+                    <legend>{t("tags")}</legend>
+                    {lookup.tags.map((tag) => <label key={tag.id}><input type="checkbox" name="tags" value={tag.id} defaultChecked={modal.tags?.includes(tag.id)} /> {tag.name}</label>)}
+                  </fieldset>
                   <label>
                     {t("start")}
                     <input
@@ -2057,7 +2105,7 @@ function App() {
                         <input
                           type="date"
                           name="repeat_date"
-                          defaultValue={date}
+                          defaultValue={modal.template?.data.recurrence?.start_date || date}
                         />
                       </label>
                       <label>
@@ -2105,7 +2153,7 @@ function App() {
                       </label>
                       <label>
                         {settings.language === "ru" ? "До даты" : "Until date"}
-                        <input type="date" name="repeat_until" />
+                        <input type="date" name="repeat_until" defaultValue={modal.recurrence?.until_date || ""} />
                       </label>
                     </div>
                     <div className="repeat-days">
@@ -2339,10 +2387,10 @@ function App() {
                 }}
               />
             )}
-            {modal.kind === "task" && modal.id && !modal.series_id && (
+            {modal.kind === "task" && modal.id && (
               <TaskDetails
-                key={modal.id}
-                taskId={modal.id}
+                key={modal.task_id || modal.id}
+                taskId={modal.task_id || modal.id}
                 request={request}
                 language={settings.language}
                 onOpenTask={async (id) => {

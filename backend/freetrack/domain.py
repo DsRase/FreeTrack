@@ -182,14 +182,17 @@ def default_type(db, access):
 
 
 def task_query(access, q='', project_id=None, type_id=None, priority_id=None, tag_id=None):
+    def escape_like(value):
+        return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     stmt = select(Task).where(Task.workspace_id == access.workspace_id, Task.deleted_at.is_(None))
     if q:
-        stmt = stmt.where(or_(Task.title.ilike(f'%{q}%'), Task.description.ilike(f'%{q}%')))
+        q = escape_like(q)
+        stmt = stmt.where(or_(Task.title.ilike(f'%{q}%', escape='\\'), Task.description.ilike(f'%{q}%', escape='\\')))
     for column, value in ((Task.project_id, project_id), (Task.type_id, type_id), (Task.priority_id, priority_id)):
         if value is not None:
             stmt = stmt.where(column == value)
     if tag_id:
-        stmt = stmt.where(Task.tags.cast(String).like(f'%"{tag_id}"%'))
+        stmt = stmt.where(Task.tags.cast(String).like(f'%"{escape_like(tag_id)}"%', escape='\\'))
     return stmt
 
 

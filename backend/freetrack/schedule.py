@@ -115,7 +115,9 @@ def create_series_for_task(db, access, task, recurrence):
 
 
 def get_series(db, access, series_id, lock=False):
-    return get_item(db, Series, series_id, access, lock=lock)
+    series = get_item(db, Series, series_id, access, lock=lock)
+    get_item(db, Task, series.task_id, access)
+    return series
 
 
 def exception_read(item):
@@ -222,7 +224,6 @@ class Change(BaseModel):
 
 def checked(db, access, series_id, day):
     series = get_series(db, access, series_id, lock=True)
-    get_item(db, Task, series.task_id, access)
     if not exists(series, day):
         raise HTTPException(404, 'Вхождение не найдено')
     return series
@@ -242,8 +243,11 @@ def update_occurrence(series_id: str, day: date, payload: Change, db: Session = 
     if payload.scope == 'following':
         if payload.rule is None or payload.rule.start_date != day or any(x is not None for x in (payload.start_at, payload.end_at, payload.status)):
             raise HTTPException(422, 'Для изменения серии укажите правило с датой начала выбранного вхождения')
-        if future_exceptions(db, series, day) and not payload.confirm:
-            raise HTTPException(409, 'Подтвердите замену будущих исключений')
+        if future_exceptions(db, series, day):
+            if access.kind != 'session':
+                raise HTTPException(403, 'Owner session required')
+            if not payload.confirm:
+                raise HTTPException(409, 'Подтвердите замену будущих исключений')
         series.stop_before = day
         replacement = Series(id=new_id(), workspace_id=access.workspace_id, task_id=series.task_id, rule=payload.rule.model_dump(mode='json'))
         db.add(replacement)

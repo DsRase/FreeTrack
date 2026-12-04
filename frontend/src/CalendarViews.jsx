@@ -40,12 +40,15 @@ export function Calendar({ date, mode = 'week', tasks = [], locale = 'en', timez
     const column = event.currentTarget.closest('.ft-calendar-column');
     const minute = minuteAt(event, column);
     event.currentTarget.setPointerCapture(event.pointerId);
-    setGesture({ day, task, action, minute, current: minute, column, x: event.clientX, y: event.clientY, moved: false });
+    setGesture({ day, currentDay: day, task, action, minute, current: minute, column, x: event.clientX, y: event.clientY, moved: false });
     event.stopPropagation();
   }
   function move(event) {
     if (!gesture) return;
-    setGesture({ ...gesture, current: minuteAt(event, gesture.column), moved: gesture.moved || Math.abs(event.clientY - gesture.y) > 4 || Math.abs(event.clientX - gesture.x) > 4 });
+    const columns = [...gesture.column.parentElement.querySelectorAll('.ft-calendar-column')];
+    const target = columns.find(column => { const rect = column.getBoundingClientRect(); return event.clientX >= rect.left && event.clientX < rect.right; });
+    const currentDay = target ? days[columns.indexOf(target)] : gesture.currentDay;
+    setGesture({ ...gesture, currentDay, current: minuteAt(event, gesture.column), moved: gesture.moved || Math.abs(event.clientY - gesture.y) > 4 || Math.abs(event.clientX - gesture.x) > 4 });
   }
   function interval(g) {
     if (g.action === 'create') {
@@ -53,7 +56,13 @@ export function Calendar({ date, mode = 'week', tasks = [], locale = 'en', timez
       return [zonedDate(g.day, first, timezone).getTime(), zonedDate(g.day, Math.min(1440, Math.max(first + 10, last)), timezone).getTime()];
     }
     const start = Date.parse(g.task.start_at), end = Date.parse(g.task.end_at), delta = (g.current - g.minute) * MIN;
-    if (g.action === 'move') return [start + delta, end + delta];
+    if (g.action === 'move') {
+      const shift = (Date.parse(`${g.currentDay}T00:00:00Z`) - Date.parse(`${g.day}T00:00:00Z`)) / DAY;
+      const local = parts(new Date(start), timezone);
+      const startDay = `${local.year}-${pad(local.month)}-${pad(local.day)}`;
+      const next = zonedDate(addDays(startDay, shift), local.hour * 60 + local.minute + (g.current - g.minute), timezone).getTime();
+      return [next, next + end - start];
+    }
     if (g.action === 'start') return [Math.min(start + delta, end - 10 * MIN), end];
     return [start, Math.max(end + delta, start + 10 * MIN)];
   }

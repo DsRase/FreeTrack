@@ -66,4 +66,6 @@ chmod 700 .secrets
 chmod 644 .secrets/database_url .secrets/s3_access_key .secrets/s3_secret_key .secrets/db_admin_password .secrets/db_app_password
 sh ./ops/validate-network.sh
 docker compose config --quiet
-printf '%s\n' 'Подготовка завершена. Контейнеры не запущены.' 'Для запуска: docker compose up -d --build' 'После первого запуска задайте пароль владельца: docker compose exec app python -m freetrack.cli set-password'
+docker compose up -d --build --wait
+origin=$(docker compose config --environment | sed -n 's/^APP_ORIGIN=//p' | head -n 1)
+printf '%s\n' 'Стек готов.' 'При первом запуске задайте пароль владельца: docker compose exec app python -m freetrack.cli set-password' "Адрес: ${origin:-http://localhost:8080}"
