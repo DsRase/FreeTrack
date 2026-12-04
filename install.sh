@@ -35,9 +35,17 @@ docker info >/dev/null 2>&1 || { echo 'Docker недоступен текуще�
 command -v openssl >/dev/null 2>&1 || { echo 'Установите openssl.' >&2; exit 1; }
 umask 077
 if [ ! -e .secrets ]; then
-  # Never create new credentials while existing Compose data might need the originals.
+  # Only the selected Compose project can reuse these credentials and volumes.
+  compose_env=$(docker compose config --no-env-resolution --environment)
+  project=$(printf '%s\n' "$compose_env" | sed -n 's/^COMPOSE_PROJECT_NAME=//p')
+  [ -n "$project" ] || { echo 'Не удалось определить имя проекта Compose.' >&2; exit 1; }
+  volumes=$(docker volume ls -q)
   for volume in db s3; do
-    [ -z "$(docker volume ls -q --filter "label=com.docker.compose.volume=$volume")" ] || { echo 'Найдены существующие тома Compose db или s3; восстановите согласованные .secrets из копии.' >&2; exit 1; }
+    existing=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.volume=$volume")
+    if [ -n "$existing" ] || printf '%s\n' "$volumes" | grep -Fxq "${project}_${volume}"; then
+      echo "У проекта $project уже есть том $volume; восстановите согласованные .secrets из копии." >&2
+      exit 1
+    fi
   done
   temp=$(mktemp -d .secrets.tmp.XXXXXX)
   trap 'rm -rf "$temp"' EXIT HUP INT TERM
@@ -54,7 +62,8 @@ for key in db_admin_password db_app_password s3_access_key s3_secret_key databas
   [ -s ".secrets/$key" ] || { echo "Отсутствует .secrets/$key; восстановите согласованные секреты из копии." >&2; exit 1; }
 done
 # Compose bind mounts retain host permissions; the private parent keeps these files local.
+chmod 700 .secrets
 chmod 644 .secrets/database_url .secrets/s3_access_key .secrets/s3_secret_key .secrets/db_admin_password .secrets/db_app_password
 sh ./ops/validate-network.sh
-docker compose up --build -d --wait
-printf '%s\n' 'Готово. Адрес: смотрите APP_ORIGIN в .env или http://localhost:8080' 'Задайте пароль: docker compose exec app python -m freetrack.cli set-password'
+docker compose config --quiet
+printf '%s\n' 'Подготовка завершена. Контейнеры не запущены.' 'Для запуска: docker compose up -d --build' 'После первого запуска задайте пароль владельца: docker compose exec app python -m freetrack.cli set-password'

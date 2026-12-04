@@ -95,3 +95,6 @@ if ($EnableAutostart) {
     Write-Host 'Задача FreeTrack зарегистрирована. После изменения конфигурации повторите -EnableAutostart.'
 }
 Write-Host 'Данные и конфигурация находятся в ~/.local/share/freetrack внутри FreeTrack WSL.'
+if (-not $EnableAutostart) {
+    Write-Host 'Чтобы запустить приложение, откройте FreeTrack в WSL и выполните: cd ~/.local/share/freetrack && docker compose up -d --build'
+}
