@@ -3,28 +3,28 @@ import './TaskDetails.css';
 
 const messages = {
   ru: {
-    attachments: 'Изображения', upload: 'Загрузить изображение', uploading: 'Загрузка…',
-    emptyImages: 'Изображений пока нет', download: 'Скачать', remove: 'Удалить',
+    attachments: 'Вложения', upload: 'Добавить файл', uploading: 'Загрузка…',
+    emptyImages: 'Вложений пока нет', download: 'Скачать', remove: 'Удалить',
     links: 'Связи задач', emptyLinks: 'Связей пока нет', search: 'Поиск задачи',
     searchButton: 'Найти', choose: 'Выберите задачу', kind: 'Тип связи', add: 'Добавить связь',
     parent: 'Родитель для', child: 'Дочерняя задача для', blocks: 'Блокирует',
     blockedBy: 'Заблокирована задачей', duplicate: 'Дубликат', related: 'Связана с',
-    loading: 'Загрузка…', error: 'Ошибка', uploaded: 'Изображение загружено',
-    deletedImage: 'Изображение удалено', addedLink: 'Связь добавлена', deletedLink: 'Связь удалена',
-    noResults: 'Задачи не найдены', confirmImage: 'Удалить изображение?', confirmLink: 'Удалить связь?',
-    imageHint: 'JPEG, PNG или WebP, до 10 МБ', direction: 'Направление связи', currentSource: 'Текущая задача → выбранная', currentTarget: 'Выбранная задача → текущая',
+    loading: 'Загрузка…', error: 'Ошибка', uploaded: 'Файл загружен',
+    deletedImage: 'Файл удалён', addedLink: 'Связь добавлена', deletedLink: 'Связь удалена',
+    noResults: 'Задачи не найдены', confirmImage: 'Удалить файл?', confirmLink: 'Удалить связь?',
+    imageHint: 'JPEG, PNG, WebP, PDF, TXT или CSV', direction: 'Направление связи', currentSource: 'Текущая задача → выбранная', currentTarget: 'Выбранная задача → текущая',
   },
   en: {
-    attachments: 'Images', upload: 'Upload image', uploading: 'Uploading…',
-    emptyImages: 'No images yet', download: 'Download', remove: 'Delete',
+    attachments: 'Attachments', upload: 'Add file', uploading: 'Uploading…',
+    emptyImages: 'No attachments yet', download: 'Download', remove: 'Delete',
     links: 'Task links', emptyLinks: 'No links yet', search: 'Search for a task',
     searchButton: 'Search', choose: 'Select a task', kind: 'Link type', add: 'Add link',
     parent: 'Parent of', child: 'Child of', blocks: 'Blocks',
     blockedBy: 'Blocked by', duplicate: 'Duplicate of', related: 'Related to',
-    loading: 'Loading…', error: 'Error', uploaded: 'Image uploaded',
-    deletedImage: 'Image deleted', addedLink: 'Link added', deletedLink: 'Link deleted',
-    noResults: 'No tasks found', confirmImage: 'Delete this image?', confirmLink: 'Delete this link?',
-    imageHint: 'JPEG, PNG or WebP, up to 10 MB', direction: 'Link direction', currentSource: 'Current task → selected task', currentTarget: 'Selected task → current task',
+    loading: 'Loading…', error: 'Error', uploaded: 'File uploaded',
+    deletedImage: 'File deleted', addedLink: 'Link added', deletedLink: 'Link deleted',
+    noResults: 'No tasks found', confirmImage: 'Delete this file?', confirmLink: 'Delete this link?',
+    imageHint: 'JPEG, PNG, WebP, PDF, TXT or CSV', direction: 'Link direction', currentSource: 'Current task → selected task', currentTarget: 'Selected task → current task',
   },
 };
 
@@ -89,18 +89,6 @@ export default function TaskDetails({ taskId, request, language, onOpenTask }) {
     }
   }
 
-  async function upload(e) {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    const body = new FormData();
-    body.append('file', file);
-    await act(async () => {
-      const image = await request(`${taskPath}/attachments`, { method: 'POST', body });
-      setImages(current => [...(current || []), image]);
-    }, t.uploaded);
-  }
-
   async function search() {
     await act(async () => {
       const params = new URLSearchParams({ q: query.trim(), limit: '50' });
@@ -126,13 +114,12 @@ export default function TaskDetails({ taskId, request, language, onOpenTask }) {
     {notice && <p role="status">{notice}</p>}
     <section aria-label={t.attachments}>
       <h3>{t.attachments}</h3>
-      <label>{t.upload}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={upload} /></label>
-      <small>{t.imageHint}</small>
+
       {images === null ? <p>{t.loading}</p> : images.length === 0 ? <p>{t.emptyImages}</p> :
         <ul className="task-details-images">{images.map(image => {
           const url = `/api/v1${taskPath}/attachments/${encodeURIComponent(image.id)}`;
           return <li key={image.id}>
-            <img src={url} alt={image.name} />
+            {image.content_type?.startsWith('image/') && <img src={url} alt={image.name} />}
             <span>{image.name}</span>
             <div><a href={`${url}?download=true`} download={image.name}>{t.download}</a>{' '}
               <button type="button" className="link" disabled={busy} aria-label={`${t.remove}: ${image.name}`} onClick={() => {

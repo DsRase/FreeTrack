@@ -105,3 +105,6 @@ app.include_router(schedule_router, dependencies=[Depends(prohibit_token_deletio
 
 from .attachments import router as attachments_router
 app.include_router(attachments_router, dependencies=[Depends(prohibit_token_deletion)])
+
+from .boards import router as boards_router
+app.include_router(boards_router, dependencies=[Depends(prohibit_token_deletion)])

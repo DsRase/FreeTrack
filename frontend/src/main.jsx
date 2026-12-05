@@ -1,13 +1,20 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import TaskDetails from "./TaskDetails.jsx";
+import Boards from "./Boards.jsx";
 import SeriesFollowing from "./SeriesFollowing.jsx";
-import Templates from "./Templates.jsx";
 import SettingsDetails from "./SettingsDetails.jsx";
+import TagInput from "./TagInput.jsx";
+import Dialog from "./Dialog.jsx";
+import DateTimeField from "./DateTimeField.jsx";
+import TaskPicker from "./TaskPicker.jsx";
+import { CustomFieldEditor, CustomValues } from "./CustomFields.jsx";
 import { Calendar, Gantt, rangeFor } from "./CalendarViews.jsx";
-import { parseSearch, setSearchCondition, parseQuickInput, calendarRange } from "./input.js";
+import { parseQuickInput, quickInputHelp, localDateTimeToISO } from "./input.js";
+import { Filters } from "./Filters.jsx";
+import { parseFilters } from "./filters.js";
 
 const words = {
   ru: {
@@ -229,11 +236,9 @@ async function request(path, options = {}) {
     try {
       data = await response.json();
     } catch {}
-    throw new Error(
-      typeof data?.detail === "string"
-        ? data.detail
-        : `HTTP ${response.status}`,
-    );
+    const error = new Error(typeof data?.detail === "string" ? data.detail : `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   return response.status === 204 ? null : response.json();
 }
@@ -255,20 +260,7 @@ const localInput = (value, timezone) => {
   );
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 };
-const toISO = (value, timezone) => {
-  if (!value) return null;
-  const [day, time] = value.split("T"),
-    [h, m] = time.split(":").map(Number);
-  let result =
-    Date.parse(rangeFor(day, "day", timezone).from_at) + (h * 60 + m) * 60000;
-  for (let i = 0; i < 3; i++) {
-    const shown = localInput(result, timezone);
-    const diff = Date.parse(value + "Z") - Date.parse(shown + "Z");
-    if (!diff) break;
-    result += diff;
-  }
-  return new Date(result).toISOString();
-};
+const toISO = localDateTimeToISO;
 const dateKey = (date) => {
   const d = new Date(date);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -278,19 +270,43 @@ function App() {
     [timezoneDraft, setTimezoneDraft] = useState(defaults.timezone),
     [session, setSession] = useState(null),
     [password, setPassword] = useState(""),
+    [showPassword, setShowPassword] = useState(false),
+    [settingsOpen, setSettingsOpen] = useState(false),
+    [settingsTab, setSettingsTab] = useState("general"),
+    [timezones, setTimezones] = useState([]),
+    [attachmentLimits, setAttachmentLimits] = useState(null),
+    [customFields, setCustomFields] = useState([]),
+    [repeatEnabled, setRepeatEnabled] = useState(false),
+    [applyRepeat, setApplyRepeat] = useState(false),
+    [draftFiles, setDraftFiles] = useState([]),
+    [savedDraft, setSavedDraft] = useState(null),
+    [scheduleTouched, setScheduleTouched] = useState(false),
+    [editingProject, setEditingProject] = useState(false),
+    [choosingTask, setChoosingTask] = useState(false),
     [view, setView] = useState("tasks");
   const [taxonomy, setTaxonomy] = useState([]),
     [quickTitle, setQuickTitle] = useState(""),
     [useQuick, setUseQuick] = useState(true);
-  const [themes, setThemes] = useState([]),
-    [calendarTasks, setCalendarTasks] = useState([]),
+  const [calendarTasks, setCalendarTasks] = useState([]),
     [scale, setScale] = useState("week");
   const [tasks, setTasks] = useState([]),
     [projects, setProjects] = useState([]),
     [boards, setBoards] = useState([]),
     [total, setTotal] = useState(0),
     [cursor, setCursor] = useState(null);
+  const [filterRegistry, setFilterRegistry] = useState([]), [archive, setArchive] = useState([]), [archiveOpen, setArchiveOpen] = useState(false), [archiveCursor, setArchiveCursor] = useState(null), [orderVersion, setOrderVersion] = useState(0), [dragId, setDragId] = useState(null), [statusErrors, setStatusErrors] = useState({}), [statusPending, setStatusPending] = useState({});
   const taskController = useRef(null);
+  const taskList = useRef(null), previousPositions = useRef(null);
+  useLayoutEffect(() => {
+    if (!previousPositions.current) return;
+    for (const row of taskList.current?.querySelectorAll("[data-task-id]") || []) {
+      const previous = previousPositions.current.get(row.dataset.taskId);
+      const delta = previous == null ? 0 : previous - row.getBoundingClientRect().top;
+      if (delta && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) row.animate([{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }], { duration: 180, easing: "ease" });
+    }
+    previousPositions.current = null;
+  }, [tasks]);
+  const touchedDates = useRef(new Set());
   const [query, setQuery] = useState(""),
     [status, setStatus] = useState(""),
     [project, setProject] = useState(""),
@@ -307,6 +323,21 @@ function App() {
     [error, setError] = useState(""),
     [refresh, setRefresh] = useState(0),
     [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!session || view !== "tasks" || modal || settingsOpen) return;
+    const keydown = event => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1 || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName) || event.target.isContentEditable) return;
+      setModal({ kind: "task", title: event.key });
+    };
+    const composition = event => {
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName) || event.target.isContentEditable || !event.data) return;
+      setModal({ kind: "task", title: event.data });
+    };
+    document.addEventListener("keydown", keydown); document.addEventListener("compositionend", composition);
+    return () => { document.removeEventListener("keydown", keydown); document.removeEventListener("compositionend", composition); };
+  }, [session, view, modal, settingsOpen]);
+  const draftStart = useMemo(() => new Date(), [modal]);
+  const draftKey = useMemo(() => crypto.randomUUID(), [modal]);
   const t = (key) => words[settings.language]?.[key] || words.ru[key] || key;
   const lookup = {
     projects,
@@ -314,30 +345,23 @@ function App() {
     tags: taxonomy.filter((x) => x.kind === "tag"),
     priorities: taxonomy.filter((x) => x.kind === "priority"),
   };
-  const parsed = parseSearch(query, lookup);
+  const parsed = parseFilters(query, filterRegistry, lookup, settings.timezone);
   const quick = parseQuickInput(quickTitle, lookup, settings.timezone);
-  const listRange = parsed.filters.from_at && parsed.filters.to_at && calendarRange(
-    toISO(parsed.filters.from_at.slice(0, 16), settings.timezone),
-    toISO(parsed.filters.to_at.slice(0, 16), settings.timezone),
-  );
   const locale = settings.language === "en" ? "en-GB" : "ru-RU";
   useEffect(() => {
     const root = document.documentElement;
     root.lang = settings.language;
     root.dataset.theme = settings.theme;
-    const selected = themes.find((theme) => theme.id === settings.theme);
-    for (const [key, value] of Object.entries({
-      bg: selected?.background,
-      surface: selected?.surface,
-      text: selected?.text,
-      accent: selected?.accent,
-    })) {
-      if (value && /^#[0-9a-f]{6}$/i.test(value))
-        root.style.setProperty("--" + key, value);
-      else root.style.removeProperty("--" + key);
-    }
-  }, [settings, themes]);
+  }, [settings]);
   useEffect(() => {
+    if (session) request("/attachment-limits").then(setAttachmentLimits).catch(e => setError(e.message));
+  }, [session]);
+  useEffect(() => {
+    if (session) request("/custom-fields").then(data => setCustomFields(data.items)).catch(e => setError(e.message));
+  }, [session, modal?.kind, settingsOpen]);
+  useEffect(() => {
+    setRepeatEnabled(!!modal?.recurrence); setApplyRepeat(false); touchedDates.current.clear();
+    setDraftFiles([]); setSavedDraft(null); setScheduleTouched(false);
     setQuickTitle(modal?.title || "");
     setUseQuick(!modal?.fromTemplate);
   }, [modal?.id, modal?.kind, modal?.fromTemplate]);
@@ -351,129 +375,64 @@ function App() {
       .then((data) => {
         setSettings(data);
         setTimezoneDraft(data.timezone);
-        request("/themes")
-          .then((x) => setThemes(x.items || x))
-          .catch(() => {});
       })
       .catch(() => setSession(false));
   }, []);
   useEffect(() => {
     if (!session) return;
-    const controller = new AbortController();
-    taskController.current = controller;
-    setLoading(true);
-    setError("");
-    const params = new URLSearchParams({ limit: "50" });
-    if (parsed.text) params.set("q", parsed.text);
-    for (const [key, value] of Object.entries(parsed.filters))
-      params.set(
-        key,
-        ["from_at", "to_at"].includes(key)
-          ? toISO(value.slice(0, 16), settings.timezone)
-          : String(value),
-      );
-    if (listRange) for (const [key, value] of Object.entries(listRange)) params.set(key, value);
-    Promise.all([
-      request((listRange ? "/calendar?" : "/tasks?") + params, { signal: controller.signal }),
-      request("/projects?limit=100", { signal: controller.signal }),
-      request("/boards?limit=100", { signal: controller.signal }),
-      request("/taxonomy?limit=100", { signal: controller.signal }),
-    ])
-      .then(([a, b, c, d]) => {
-        setTasks(a.items);
-        setCursor(listRange ? (a.items.length < a.total ? a.items.length : null) : a.next_cursor);
-        setTotal(a.total);
-        setProjects(b.items);
-        setBoards(c.items);
-        setTaxonomy(d.items);
-      })
-      .catch((e) => {
-        if (e.name !== "AbortError") setError(e.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [
-    session,
-    query,
-    status,
-    project,
-    schedule,
-    overdue,
-    refresh,
-    projects.length,
-    taxonomy.length,
-    settings.timezone,
-  ]);
-  async function loadMore() {
-    if (!cursor || loading) return;
-    const controller = taskController.current;
-    setLoading(true);
-    const params = new URLSearchParams({ limit: "50", [listRange ? "offset" : "cursor"]: String(cursor) });
-    if (parsed.text) params.set("q", parsed.text);
-    for (const [key, value] of Object.entries(parsed.filters))
-      params.set(key, ["from_at", "to_at"].includes(key)
-        ? toISO(value.slice(0, 16), settings.timezone) : String(value));
-    try {
-      if (listRange) for (const [key, value] of Object.entries(listRange)) params.set(key, value);
-      const page = await request((listRange ? "/calendar?" : "/tasks?") + params, { signal: controller.signal });
-      if (!controller.signal.aborted) {
-        setTasks((items) => [...items, ...page.items]);
-        setCursor(listRange ? (Number(cursor) + page.items.length < page.total && page.items.length ? Number(cursor) + page.items.length : null) : page.next_cursor);
-        setTotal(page.total);
-      }
-    } catch (e) {
-      if (e.name !== "AbortError") setError(e.message);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
+    request('/task-filters').then(data => setFilterRegistry(data.items)).catch(e => setError(e.message));
+  }, [session, customFields]);
+  function taskParams(scope, next) {
+    const params = new URLSearchParams({scope, sort:'manual', limit:'50', filters:JSON.stringify(parsed.conditions)});
+    if (parsed.text) params.set('q', parsed.text);
+    if (next) params.set('cursor', next);
+    return params;
   }
   useEffect(() => {
-    if (!session || !["calendar", "gantt"].includes(view)) return;
+    if (!session) return;
     const controller = new AbortController();
-    const range = rangeFor(
-      date,
-      view === "gantt" ? scale : calendarMode,
-      settings.timezone,
-    );
-    if (parsed.filters.from_at) range.from_at = new Date(Math.max(Date.parse(range.from_at), Date.parse(toISO(parsed.filters.from_at.slice(0, 16), settings.timezone)))).toISOString();
-    if (parsed.filters.to_at) range.to_at = new Date(Math.min(Date.parse(range.to_at), Date.parse(toISO(parsed.filters.to_at.slice(0, 16), settings.timezone)) + 60000)).toISOString();
-    if (range.from_at >= range.to_at) { setCalendarTasks([]); return () => controller.abort(); }
-    const params = new URLSearchParams({ ...range, limit: "200", offset: "0" });
-    if (parsed.text) params.set("q", parsed.text);
-    for (const [key, value] of Object.entries(parsed.filters))
-      if (!["from_at", "to_at"].includes(key)) params.set(key, String(value));
-    (async () => {
-      const items = [];
-      let total;
-      do {
-        params.set("offset", String(items.length));
-        const page = await request("/calendar?" + params, {
-          signal: controller.signal,
-        });
-        items.push(...page.items);
-        total = page.total;
-        if (!page.items.length) break;
-      } while (items.length < total);
-      setCalendarTasks(items);
-    })().catch((e) => {
-      if (e.name !== "AbortError") setError(e.message);
-    });
+    Promise.all([request('/projects?limit=100', {signal:controller.signal}), request('/boards?limit=100', {signal:controller.signal}), request('/taxonomy?limit=100', {signal:controller.signal})]).then(([projects, boards, taxonomy]) => { if (!controller.signal.aborted) { setProjects(projects.items); setBoards(boards.items); setTaxonomy(taxonomy.items); } }).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
     return () => controller.abort();
-  }, [
-    session,
-    view,
-    date,
-    calendarMode,
-    scale,
-    settings.timezone,
-    project,
-    status,
-    query,
-    overdue,
-    refresh,
-  ]);
+  }, [session, refresh]);
+  useEffect(() => {
+    if (!session || parsed.errors.length) { setLoading(false); return; }
+    const controller = new AbortController(); taskController.current = controller;
+    if (!tasks.length) setLoading(true);
+    Promise.all([
+      request('/tasks?' + taskParams('active'), {signal:controller.signal}),
+      ...(archiveOpen ? [request('/tasks?' + taskParams('archive'), {signal:controller.signal})] : [])
+    ]).then(([a,arch]) => {
+      if (controller.signal.aborted) return;
+      setTasks(a.items); setCursor(a.next_cursor); setTotal(a.total); setOrderVersion(a.order_version);
+      if (arch) { setArchive(arch.items); setArchiveCursor(arch.next_cursor); }
+    }).catch(e => { if (e.name !== 'AbortError') setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [session, query, filterRegistry, refresh, archiveOpen, projects.length, taxonomy.length]);
+  async function loadMore(scope = 'active') {
+    const next = scope === 'archive' ? archiveCursor : cursor;
+    if (!next || loading || parsed.errors.length) return;
+    setLoading(true);
+    try {
+      const controller = taskController.current;
+      const page = await request('/tasks?' + taskParams(scope, next), {signal:controller.signal});
+      if (controller.signal.aborted) return;
+      if (scope === 'archive') { setArchive(items => [...items, ...page.items]); setArchiveCursor(page.next_cursor); }
+      else { setTasks(items => [...items, ...page.items]); setCursor(page.next_cursor); setTotal(page.total); }
+    } catch (e) { if (e.status === 409) { setError(e.message); setRefresh(value => value + 1); } else if (e.name !== 'AbortError') setError(e.message); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => {
+    if (!session || parsed.errors.length || !['calendar','gantt'].includes(view)) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({...rangeFor(date, view === 'gantt' ? scale : calendarMode, settings.timezone), view, limit:'200', filters:JSON.stringify(parsed.conditions)});
+    if (parsed.text) params.set('q', parsed.text);
+    (async () => {
+      const items = []; let total;
+      do { params.set('offset', String(items.length)); const page = await request('/calendar?' + params, {signal:controller.signal}); items.push(...page.items); total = page.total; if (!page.items.length) break; } while (items.length < total);
+      if (!controller.signal.aborted) setCalendarTasks(items);
+    })().catch(e => { if (e.name !== 'AbortError') setError(e.message); });
+    return () => controller.abort();
+  }, [session, view, date, calendarMode, scale, settings.timezone, query, filterRegistry, refresh]);
   useEffect(() => {
     if (!session || view !== "projects" || !selectedProjectId) return;
     const controller = new AbortController();
@@ -504,14 +463,6 @@ function App() {
     if (!session || view !== "boards" || !selectedBoard) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ limit: "200" });
-    if (parsed.text) params.set("q", parsed.text);
-    for (const [key, value] of Object.entries(parsed.filters))
-      params.set(
-        key,
-        ["from_at", "to_at"].includes(key)
-          ? toISO(value.slice(0, 16), settings.timezone)
-          : String(value),
-      );
     if (selectedBoard.project_id)
       params.set("project_id", String(selectedBoard.project_id));
     (async () => {
@@ -544,72 +495,6 @@ function App() {
     (p) => String(p.id) === String(selectedProjectId),
   );
   const reload = () => setRefresh((x) => x + 1);
-  async function saveTemplate() {
-    const title = window.prompt(
-      settings.language === "ru" ? "Название шаблона" : "Template name",
-      modal.title,
-    );
-    if (!title?.trim()) return;
-    const keys =
-      modal.kind === "task"
-        ? [
-            "title",
-            "description",
-            "project_id",
-            "type_id",
-            "priority_id",
-            "tags",
-          ]
-        : ["title", "description", "goal"];
-    const data = Object.fromEntries(
-      keys.filter((key) => modal[key] != null).map((key) => [key, modal[key]]),
-    );
-    if (modal.series_id) {
-      try {
-        data.recurrence = (await request("/series/" + modal.series_id)).rule;
-      } catch (e) {
-        setError(e.message);
-        return;
-      }
-    }
-    await act(() =>
-      request("/templates", {
-        method: "POST",
-        body: JSON.stringify({ title, kind: modal.kind, data }),
-      }),
-    );
-  }
-  function applyTemplate(item, editing = false) {
-    const data = { ...item.data };
-    const missing = [];
-    for (const [key, values] of [
-      ["project_id", projects],
-      ["type_id", lookup.types],
-      ["priority_id", lookup.priorities],
-    ]) {
-      if (data[key] && !values.some((x) => x.id === data[key])) {
-        missing.push(key);
-        delete data[key];
-      }
-    }
-    if (data.tags) {
-      const valid = data.tags.filter((id) =>
-        lookup.tags.some((x) => x.id === id),
-      );
-      if (valid.length !== data.tags.length) missing.push("tags");
-      data.tags = valid;
-    }
-    if (
-      missing.length &&
-      !window.confirm(
-        (settings.language === "ru"
-          ? "Недоступные значения будут удалены: "
-          : "Unavailable values will be removed: ") + missing.join(", "),
-      )
-    )
-      return;
-    setModal({ kind: item.kind, ...data, fromTemplate: true, template: editing ? item : null });
-  }
   async function act(fn) {
     setBusy(true);
     setError("");
@@ -637,8 +522,6 @@ function App() {
       const currentSettings = await request("/settings");
       setSettings(currentSettings);
       setTimezoneDraft(currentSettings.timezone);
-      const available = await request("/themes");
-      setThemes(available.items || available);
     });
   }
   async function saveTask(e) {
@@ -647,6 +530,21 @@ function App() {
       form = new FormData(f),
       data = Object.fromEntries(form);
     data.tags = form.getAll("tags");
+    data.custom_values = { ...(modal.custom_values || {}) };
+    for (const field of customFields) {
+      const key = `custom:${field.id}`;
+      const attachedKey = `custom-attached:${field.id}`;
+      if (!form.has(attachedKey)) continue;
+      delete data[attachedKey];
+      if (field.kind === "range") {
+        const start = form.get(`custom-start:${field.id}`), end = form.get(`custom-end:${field.id}`);
+        if (!!start !== !!end) { setError(settings.language === "ru" ? "Укажите обе границы пользовательского диапазона" : "Enter both custom range boundaries"); return; }
+        data.custom_values[field.id] = start && end ? { start: toISO(start, settings.timezone), end: toISO(end, settings.timezone) } : null;
+        delete data[`custom-start:${field.id}`]; delete data[`custom-end:${field.id}`];
+      } else data.custom_values[field.id] = field.kind === "multi_select" ? form.getAll(key) : (form.get(key) || null);
+      delete data[key];
+    }
+    delete data.file;
     const recurrenceEnabled = data.repeat === "yes";
     const recurrenceDays = form.getAll("repeat_day").map(Number);
     const recurrenceData = {
@@ -657,8 +555,10 @@ function App() {
       duration_minutes: Number(data.repeat_duration),
       timezone: modal.recurrence?.timezone || settings.timezone,
     };
-    if (data.repeat_count) recurrenceData.count = Number(data.repeat_count);
     if (data.repeat_until) recurrenceData.until_date = data.repeat_until;
+    if (recurrenceEnabled && (!/^\d+$/.test(data.repeat_interval || '') || recurrenceData.interval_weeks < 1 || recurrenceData.interval_weeks > 520 || !/^\d+$/.test(data.repeat_duration || '') || recurrenceData.duration_minutes < 10 || recurrenceData.duration_minutes > 525600)) {
+      setError(settings.language === "ru" ? "Шаг: целое 1–520; длительность: целое 10–525600 минут" : "Interval: integer 1–520; duration: integer 10–525600 minutes"); return;
+    }
     for (const key of Object.keys(data))
       if (key.startsWith("repeat")) delete data[key];
     if (!modal.id && useQuick) {
@@ -671,7 +571,7 @@ function App() {
         return;
       }
       data.title = quick.title;
-      if (quick.recurrence) data.recurrence = quick.recurrence;
+
       for (const key of ["project_id", "type_id", "priority_id"])
         if (quick.metadata[key]) {
           if (data[key] && data[key] !== quick.metadata[key]) {
@@ -689,7 +589,7 @@ function App() {
       data.tags = [...new Set([...data.tags, ...quick.metadata.tags])];
     }
     if (!modal.id && useQuick && !quick.recurrence && quick.metadata.date) {
-      if (data.start_at || data.end_at || recurrenceEnabled) {
+      if (scheduleTouched || recurrenceEnabled) {
         setError(settings.language === "ru" ? "Дата быстрого ввода противоречит форме" : "Quick input date conflicts with the form");
         return;
       }
@@ -720,31 +620,42 @@ function App() {
       }
       data.recurrence = recurrenceData;
     }
-    if (
-      (data.start_at || data.end_at) &&
-      (!data.start_at ||
-        !data.end_at ||
-        new Date(data.end_at) - new Date(data.start_at) < 600000)
-    ) {
-      setError(t("invalidInterval"));
-      return;
+    if (recurrenceEnabled && !scheduleTouched && !modal.start_at && !modal.end_at) { data.start_at = ''; data.end_at = ''; }
+    if (!!data.start_at !== !!data.end_at) { setError(t("invalidInterval")); return; }
+    for (const key of ["start_at", "end_at"]) {
+      const fromQuick = !modal.id && useQuick && !quick.recurrence && !!quick.metadata.date;
+      data[key] = !fromQuick && !touchedDates.current.has(key) && modal[key] ? modal[key] : toISO(data[key], settings.timezone);
     }
-    for (const key of ["start_at", "end_at", "due_at"])
-      data[key] = toISO(data[key], settings.timezone);
+    if (data.start_at && Date.parse(data.end_at) - Date.parse(data.start_at) < 600000) { setError(t("invalidInterval")); return; }
     data.project_id = data.project_id || null;
     data.priority_id = data.priority_id || null;
     if (!data.type_id) delete data.type_id;
-    if (modal.template) {
-      const title = window.prompt(settings.language === "ru" ? "Название шаблона" : "Template name", modal.template.title);
-      if (!title?.trim()) return;
-      const templateData = Object.fromEntries(["title", "description", "project_id", "type_id", "priority_id", "tags", "recurrence"].filter((key) => data[key] != null).map((key) => [key, data[key]]));
-      if (await act(() => request(`/templates/${modal.template.id}`, {method: "PATCH", body: JSON.stringify({title, data: templateData, version: modal.template.version})}))) setModal(null);
-      return;
+    const previousProject = savedDraft ? savedDraft.saved.project_id : modal.project_id;
+    if (!modal.series_id && previousProject && data.project_id && previousProject !== data.project_id) {
+      if (!window.confirm(settings.language === "ru" ? "Перенести задачу из другого проекта?" : "Move task from another project?")) return;
+      data.confirm_move = true;
+    }
+    const payload = modal.series_id ? { scope: "one", start_at: data.start_at, end_at: data.end_at, status: data.status } : { ...data };
+    delete payload.confirm_move;
+    if (savedDraft && JSON.stringify(payload.recurrence) !== JSON.stringify(savedDraft.payload.recurrence)) {
+      setError(settings.language === "ru" ? "Повтор уже создан; измените его после сохранения вложений" : "Recurrence is already created; change it after saving attachments"); return;
     }
     if (modal.id) data.version = modal.version;
     if (
-      await act(() =>
-        modal.series_id
+      await act(async () => {
+        let saved = savedDraft?.saved;
+        if (savedDraft && JSON.stringify(payload) !== JSON.stringify(savedDraft.payload)) {
+          const patch = { ...payload, version: saved.version, ...(data.confirm_move && { confirm_move: true }) };
+          delete patch.recurrence;
+          saved = await request(modal.series_id ? `/series/${modal.series_id}/occurrences/${modal.occurrence_date}` : `/tasks/${saved.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+          setSavedDraft({ saved, payload });
+        }
+        if (!saved) saved = await (modal.boardLocation
+          ? request(`/boards/${selectedBoard.id}/blocks/${modal.boardLocation.blockId}/cards`, {
+              method: "POST", headers: {"Idempotency-Key": modal.boardLocation.key},
+              body: JSON.stringify({version: modal.boardLocation.version, column_id: modal.boardLocation.columnId, task: data}),
+            }).then(result => {setSelectedBoard(result.board); setBoardTasks(items => [...items.filter(item => item.id !== result.task.id), result.task]); return result.task;})
+          : modal.series_id
           ? request(
               `/series/${modal.series_id}/occurrences/${modal.occurrence_date}`,
               {
@@ -754,26 +665,30 @@ function App() {
                   start_at: data.start_at,
                   end_at: data.end_at,
                   status: data.status,
+                  version: modal.version,
                 }),
               },
             )
           : request("/tasks" + (modal.id ? "/" + modal.id : ""), {
               method: modal.id ? "PATCH" : "POST",
+              ...(!modal.id && { headers: { "Idempotency-Key": draftKey } }),
               body: JSON.stringify(data),
-            }),
-      )
+            }));
+        if (draftFiles.length) {
+          setSavedDraft({ saved, payload });
+          for (const file of draftFiles) {
+            const body = new FormData(); body.append("file", file);
+            await request(`/tasks/${saved.task_id || saved.id}/attachments`, { method: "POST", body });
+            setDraftFiles(current => current.filter(item => item !== file));
+          }
+        }
+      })
     )
       setModal(null);
   }
   async function saveProject(e) {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.currentTarget));
-    if (modal.template) {
-      const title = window.prompt(settings.language === "ru" ? "Название шаблона" : "Template name", modal.template.title);
-      if (!title?.trim()) return;
-      if (await act(() => request(`/templates/${modal.template.id}`, {method: "PATCH", body: JSON.stringify({title, data, version: modal.template.version})}))) setModal(null);
-      return;
-    }
     if (modal.id) data.version = modal.version;
     if (
       await act(() =>
@@ -828,116 +743,49 @@ function App() {
     setSelectedBoard(updated);
     reload();
   };
-  const changeStatus = (task, value) =>
-    act(() =>
-      request(task.series_id ? `/series/${task.series_id}/occurrences/${task.occurrence_date}` : "/tasks/" + task.id, {
-        method: "PATCH",
-        body: JSON.stringify(task.series_id ? { scope: "one", status: value } : { status: value, version: task.version }),
-      }),
-    );
-  const filters = (
-    <div className="filters">
-      <label className="search">
-        <span aria-hidden="true">⌕</span>
-        <input
-          aria-label={t("search")}
-          placeholder={t("search")}
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-          }}
-        />
-      </label>
-      <select
-        aria-label={t("status")}
-        value={parsed.filters.status || ""}
-        onChange={(e) =>
-          setQuery(setSearchCondition(query, "status", e.target.value, lookup))
-        }
-      >
-        <option value="">
-          {t("status")}: {t("all")}
-        </option>
-        {statuses.map((s) => (
-          <option key={s} value={s}>
-            {t(s)}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label={t("project")}
-        value={parsed.filters.project_id || ""}
-        onChange={(e) =>
-          setQuery(
-            setSearchCondition(query, "project_id", e.target.value, lookup),
-          )
-        }
-      >
-        <option value="">{t("allProjects")}</option>
-        {projects.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.title}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label={t("scheduled")}
-        value={
-          parsed.filters.scheduled === undefined
-            ? ""
-            : parsed.filters.scheduled
-              ? "yes"
-              : "no"
-        }
-        onChange={(e) =>
-          setQuery(
-            setSearchCondition(query, "scheduled", e.target.value, lookup),
-          )
-        }
-      >
-        <option value="">{t("all")}</option>
-        <option value="yes">{t("scheduled")}</option>
-        <option value="no">{t("unscheduled")}</option>
-      </select>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={!!parsed.filters.overdue}
-          onChange={(e) =>
-            setQuery(
-              setSearchCondition(query, "overdue", e.target.checked, lookup),
-            )
-          }
-        />
-        {t("overdue")}
-      </label>
-      {(query || status || project || schedule || overdue) && (
-        <button
-          className="link"
-          onClick={() => {
-            setQuery("");
-            setStatus("");
-            setProject("");
-            setSchedule("");
-            setOverdue(false);
-          }}
-        >
-          {t("clear")}
-        </button>
-      )}
-    </div>
-  );
-  const taskRow = (task) => (
-    <div className="task-row" key={task.series_id ? `${task.series_id}:${task.occurrence_date}` : task.id}>
+  const changeStatus = async (task, value) => {
+    if (statusPending[task.id]) return;
+    let audio;
+    if (value === 'done') {
+      try { audio = new AudioContext(); audio.resume?.().catch(() => {}); } catch {}
+    }
+    setStatusPending(items => ({...items, [task.id]:value}));
+    setStatusErrors(items => ({...items, [task.id]:''}));
+    try {
+      const updated = await request(task.series_id ? `/series/${task.series_id}/occurrences/${task.occurrence_date}` : `/tasks/${task.id}`, {method:'PATCH', body:JSON.stringify(task.series_id ? {scope:'one', status:value} : {status:value, version:task.version})});
+      taskController.current?.abort();
+      const changed = {...task, ...updated, status:value};
+      setTasks(rows => rows.filter(row => row.id !== task.id));
+      setArchive(rows => value === 'done' ? [changed, ...rows.filter(row => row.id !== task.id)] : rows.filter(row => row.id !== task.id));
+      if (audio) {
+        try { const oscillator = audio.createOscillator(), gain = audio.createGain(); oscillator.frequency.value = 520; gain.gain.setValueAtTime(0.035, audio.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.12); oscillator.connect(gain); gain.connect(audio.destination); oscillator.start(); oscillator.stop(audio.currentTime + 0.12); oscillator.onended = () => audio.close(); audio = null; } catch {}
+      }
+      reload();
+    } catch (e) { setStatusErrors(items => ({...items, [task.id]:e.message})); }
+    finally { audio?.close(); setStatusPending(items => ({...items, [task.id]:null})); }
+  };
+  async function moveTask(task, anchor, placement) {
+    if (!task || !anchor || task.id === anchor.id || task.series_id || anchor.series_id) return;
+    try {
+      const result = await request('/tasks/order', {method:'PATCH', body:JSON.stringify({task_id:task.id, anchor_id:anchor.id, placement, version:orderVersion})});
+      setOrderVersion(result.version);
+      previousPositions.current = new Map([...(taskList.current?.querySelectorAll("[data-task-id]") || [])].map(row => [row.dataset.taskId, row.getBoundingClientRect().top]));
+      setTasks(rows => { if (!rows.some(row => row.id === task.id) || !rows.some(row => row.id === anchor.id)) return rows; const next = rows.filter(row => row.id !== task.id); const index = next.findIndex(row => row.id === anchor.id); next.splice(index + (placement === 'after' ? 1 : 0), 0, task); return next; });
+    } catch (e) { setError(e.message); reload(); }
+  }
+  const filters = <Filters query={query} setQuery={setQuery} registry={filterRegistry} parsed={parsed} language={settings.language} lookup={lookup} />;
+  const taskRow = (task, index, activeList = false) => (
+    <div data-task-id={task.id} className={'task-row' + (['done','skipped'].includes(statusPending[task.id] || task.status) ? ' task-row-closed' : '')} key={task.id} draggable={activeList && !task.series_id && !['done','skipped'].includes(task.status)} onDragStart={e => { setDragId(task.id); e.dataTransfer.effectAllowed = 'move'; }} onDragOver={e => { if (dragId && dragId !== task.id) e.preventDefault(); }} onDrop={e => { e.preventDefault(); moveTask(tasks.find(row => row.id === dragId), task, e.clientY < e.currentTarget.getBoundingClientRect().top + e.currentTarget.offsetHeight / 2 ? 'before' : 'after'); setDragId(null); }} onDragEnd={() => setDragId(null)}>
       <button
-        className={"status-dot " + task.status}
-        title={t(task.status)}
-        aria-label={t(task.status)}
+        className={"status-dot " + (statusPending[task.id] || task.status)}
+        title={t(statusPending[task.id] || task.status)}
+        aria-label={t(statusPending[task.id] || task.status)}
+        disabled={!!statusPending[task.id]}
         onClick={() =>
-          changeStatus(task, task.status === "done" ? "todo" : "done")
+          changeStatus(task, ["done", "skipped"].includes(task.status) ? "todo" : "done")
         }
       >
-        {task.status === "done" ? "✓" : ""}
+        {(statusPending[task.id] || task.status) === "done" ? "✓" : ""}
       </button>
       <button
         className="task-title"
@@ -945,16 +793,18 @@ function App() {
       >
         <strong>{task.title}</strong>
         <span>{projectName(task.project_id)}</span>
+        {statusErrors[task.id] && <span role="alert">{statusErrors[task.id]}</span>}
       </button>
       <span className={"badge " + task.status}>{t(task.status)}</span>
       <span className="task-date">{fmt(task.start_at || task.due_at)}</span>
+      <span className="row-actions">{activeList && !task.series_id && tasks.some(row => row.id === task.id) && <><button type="button" aria-label={settings.language === 'ru' ? 'Переместить вверх' : 'Move up'} onClick={() => { const index = tasks.findIndex(row => row.id === task.id); if (index > 0) moveTask(task, tasks[index-1], 'before'); }}>↑</button><button type="button" aria-label={settings.language === 'ru' ? 'Переместить вниз' : 'Move down'} onClick={() => { const index = tasks.findIndex(row => row.id === task.id); if (index < tasks.length - 1) moveTask(task, tasks[index+1], 'after'); }}>↓</button></>}
       <button
         className="icon-button"
         aria-label={t("openTask")}
         onClick={() => setModal({ kind: "task", ...task })}
       >
         ↗
-      </button>
+      </button></span>
     </div>
   );
   if (session === null) return <div className="center">{t("loading")}</div>;
@@ -969,13 +819,14 @@ function App() {
             <label>
               {t("password")}
               <input
-                type="password"
+                type={showPassword ? "text" : "password"}
                 autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </label>
+            <button type="button" className="link" onClick={() => setShowPassword(!showPassword)} aria-pressed={showPassword} aria-label={showPassword ? (settings.language === "ru" ? "Скрыть пароль" : "Hide password") : (settings.language === "ru" ? "Показать пароль" : "Show password")}>{showPassword ? "🙈" : "👁"}</button>
             {error && (
               <p role="alert" className="error">
                 {t("error")}: {error}
@@ -988,7 +839,7 @@ function App() {
         </div>
       </main>
     );
-  const nav = ["tasks", "calendar", "gantt", "projects", "boards", "settings"];
+  const nav = ["tasks", "calendar", "gantt", "projects", "boards"];
   const icons = {
     tasks: "☰",
     calendar: "▦",
@@ -1031,7 +882,7 @@ function App() {
           <span className="avatar">F</span>
           <div>
             <strong>FreeTrack</strong>
-            <small>{t("settings")}</small>
+            <button className="link" onClick={() => { setSettingsOpen(true); request("/timezones").then(setTimezones).catch(e => setError(e.message)); }}>{t("settings")}</button>
           </div>
           <button
             className="icon-button"
@@ -1112,15 +963,8 @@ function App() {
           {view === "tasks" && (
             <>
               <section className="panel">
-                {filters}
-                {parsed.errors.length > 0 && (
-                  <div className="alert" role="alert">
-                    {parsed.errors
-                      .map((e) => query.slice(e.start, e.end) + ": " + e.reason)
-                      .join(", ")}
-                  </div>
-                )}
-                <div className="table-head">
+                <div className="task-search">{filters}<button type="button" className="archive-toggle" aria-pressed={archiveOpen} title={archiveOpen ? (settings.language === "ru" ? "Скрыть архив" : "Hide archive") : (settings.language === "ru" ? "Показать архив" : "Show archive")} aria-label={archiveOpen ? (settings.language === "ru" ? "Скрыть архив" : "Hide archive") : (settings.language === "ru" ? "Показать архив" : "Show archive")} onClick={() => setArchiveOpen(!archiveOpen)}>◉</button></div>
+                <div ref={taskList}><div className="table-head">
                   <span>{t("title")}</span>
                   <span>{t("status")}</span>
                   <span>
@@ -1128,10 +972,10 @@ function App() {
                   </span>
                   <span />
                 </div>
-                {loading ? (
+                {loading && !tasks.length ? (
                   <div className="empty">{t("loading")}</div>
                 ) : tasks.length ? (
-                  tasks.map(taskRow)
+                  tasks.map((task, index) => taskRow(task, index, true))
                 ) : (
                   <div className="empty">
                     <div className="empty-icon">✓</div>
@@ -1149,10 +993,10 @@ function App() {
                   </div>
                 )}
                 {cursor && (
-                  <button className="more" disabled={loading} onClick={loadMore}>
+                  <button className="more" disabled={loading} onClick={() => loadMore()}>
                     {t("showMore")}
                   </button>
-                )}
+                )}</div>{archiveOpen && <section className="archive-section"><h2>{settings.language === "ru" ? "Архив" : "Archive"}</h2>{archive.map(taskRow)}{archiveCursor && <button className="more" onClick={() => loadMore('archive')}>{t('showMore')}</button>}</section>}
               </section>
             </>
           )}
@@ -1166,22 +1010,8 @@ function App() {
                   ← {t("projects")}
                 </button>
                 <div className="board-actions">
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      setModal({ kind: "project", ...selectedProject })
-                    }
-                  >
-                    {t("edit")}
-                  </button>
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      setModal({ kind: "task", project_id: selectedProject.id })
-                    }
-                  >
-                    ＋ {t("newTask")}
-                  </button>
+                  <button className="icon-button" aria-label={t("edit")} onClick={() => setEditingProject(!editingProject)}>✎</button>
+                  <button className="secondary" onClick={() => setChoosingTask(true)}>{settings.language === "ru" ? "Добавить задачу" : "Add task"}</button>
                   <button
                     className="secondary"
                     onClick={() =>
@@ -1194,13 +1024,16 @@ function App() {
                     ＋ {t("newBoard")}
                   </button>
                 </div>
-                {selectedProject.goal && (
+                {editingProject && <form onSubmit={async e => { e.preventDefault(); const data = Object.fromEntries(new FormData(e.currentTarget)); data.version = selectedProject.version; if (await act(() => request(`/projects/${selectedProject.id}`, { method: "PATCH", body: JSON.stringify(data) }))) setEditingProject(false); }}><label>{t("name")}<input name="title" required defaultValue={selectedProject.title}/></label><label>{t("goal")}<textarea name="goal" defaultValue={selectedProject.goal || ""}/></label><label>{t("description")}<textarea name="description" defaultValue={selectedProject.description || ""}/></label><button className="primary">{t("save")}</button></form>}
+                {choosingTask && <TaskPicker request={request} language={settings.language} exclude={projectTasks.map(task => task.id)} onClose={() => setChoosingTask(false)} onSelect={async task => { if (task.project_id && task.project_id !== selectedProject.id && !window.confirm(settings.language === "ru" ? "Перенести задачу из другого проекта?" : "Move task from another project?")) return; if (await act(() => request(`/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ project_id: selectedProject.id, version: task.version, confirm_move: !!task.project_id }) }))) setChoosingTask(false); }} />}
+
+                {!editingProject && selectedProject.goal && (
                   <>
                     <h2>{t("goal")}</h2>
                     {renderMarkdown(selectedProject.goal)}
                   </>
                 )}
-                {selectedProject.description && (
+                {!editingProject && selectedProject.description && (
                   <>
                     <h2>{t("description")}</h2>
                     {renderMarkdown(selectedProject.description)}
@@ -1245,13 +1078,13 @@ function App() {
             ) : (
               <div className="cards">
                 {projects.map((p) => (
-                  <article className="project-card" key={p.id}>
+                  <article className="project-card" key={p.id} tabIndex={0} role="button" onClick={() => setSelectedProjectId(p.id)} onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setSelectedProjectId(p.id); } }}>
                     <div className="card-top">
                       <div className="project-icon">▱</div>
                       <button
                         className="icon-button"
                         aria-label={t("edit")}
-                        onClick={() => setModal({ kind: "project", ...p })}
+                        onClick={(e) => { e.stopPropagation(); setSelectedProjectId(p.id); setEditingProject(true); }}
                       >
                         ···
                       </button>
@@ -1325,380 +1158,17 @@ function App() {
                 >
                   ← {t("boards")}
                 </button>
-                {filters}
-                <div className="board-actions">
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      act(() =>
-                        updateBlocks([
-                          ...(selectedBoard.blocks || []),
-                          { kind: "kanban" },
-                        ]),
-                      )
-                    }
-                  >
-                    ＋ {t("kanban")}
-                  </button>
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      act(() =>
-                        updateBlocks([
-                          ...(selectedBoard.blocks || []),
-                          {
-                            kind: "table",
-                            columns: tableColumns,
-                            sort: { field: "title", direction: "asc" },
-                          },
-                        ]),
-                      )
-                    }
-                  >
-                    ＋ {t("table")}
-                  </button>
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      const title = window.prompt(t("title"));
-                      if (title === null) return;
-                      const text = window.prompt(t("boardText"));
-                      if (text !== null)
-                        act(() =>
-                          updateBlocks([
-                            ...(selectedBoard.blocks || []),
-                            { kind: "text", title, text },
-                          ]),
-                        );
-                    }}
-                  >
-                    ＋ {t("text")}
-                  </button>
-                </div>
-                {(selectedBoard.blocks || []).map((block, index) => (
-                  <section className="board-block" key={index}>
-                    <div className="block-controls">
-                      <strong>{t(block.kind)}</strong>
-                      <span />
-                      <button
-                        className="link"
-                        disabled={!index}
-                        onClick={() =>
-                          act(() => {
-                            const blocks = [...selectedBoard.blocks];
-                            [blocks[index - 1], blocks[index]] = [
-                              blocks[index],
-                              blocks[index - 1],
-                            ];
-                            return updateBlocks(blocks);
-                          })
-                        }
-                      >
-                        {t("moveUp")}
-                      </button>
-                      <button
-                        className="link"
-                        disabled={index === selectedBoard.blocks.length - 1}
-                        onClick={() =>
-                          act(() => {
-                            const blocks = [...selectedBoard.blocks];
-                            [blocks[index + 1], blocks[index]] = [
-                              blocks[index],
-                              blocks[index + 1],
-                            ];
-                            return updateBlocks(blocks);
-                          })
-                        }
-                      >
-                        {t("moveDown")}
-                      </button>
-                      <button
-                        className="link"
-                        onClick={() =>
-                          act(() =>
-                            updateBlocks(
-                              selectedBoard.blocks.filter(
-                                (_, i) => i !== index,
-                              ),
-                            ),
-                          )
-                        }
-                      >
-                        {t("removeBlock")}
-                      </button>
-                    </div>
-                    {block.kind === "text" ? (
-                      <>
-                        <button
-                          className="link"
-                          onClick={() => {
-                            const title = window.prompt(
-                              t("title"),
-                              block.title || "",
-                            );
-                            if (title === null) return;
-                            const text = window.prompt(
-                              t("boardText"),
-                              block.text || "",
-                            );
-                            if (text !== null)
-                              act(() =>
-                                updateBlocks(
-                                  selectedBoard.blocks.map((b, i) =>
-                                    i === index ? { ...b, title, text } : b,
-                                  ),
-                                ),
-                              );
-                          }}
-                        >
-                          {t("edit")}
-                        </button>
-                        {block.title && <h3>{block.title}</h3>}
-                        {renderMarkdown(block.text)}
-                      </>
-                    ) : block.kind === "table" ? (
-                      <>
-                        <fieldset>
-                          <legend>
-                            {settings.language === "ru" ? "Колонки" : "Columns"}
-                          </legend>
-                          {tableColumns.map((column) => (
-                            <label key={column}>
-                              <input
-                                type="checkbox"
-                                checked={(
-                                  block.columns || tableColumns
-                                ).includes(column)}
-                                onChange={(e) => {
-                                  const columns = e.target.checked
-                                    ? [
-                                        ...(block.columns || tableColumns),
-                                        column,
-                                      ]
-                                    : (block.columns || tableColumns).filter(
-                                        (x) => x !== column,
-                                      );
-                                  if (columns.length)
-                                    act(() =>
-                                      updateBlocks(
-                                        selectedBoard.blocks.map((b, i) =>
-                                          i === index ? { ...b, columns } : b,
-                                        ),
-                                      ),
-                                    );
-                                }}
-                              />{" "}
-                              {t(
-                                column === "start_at"
-                                  ? "start"
-                                  : column === "due_at"
-                                    ? "due"
-                                    : column,
-                              )}
-                            </label>
-                          ))}
-                        </fieldset>
-                        <label>
-                          {settings.language === "ru" ? "Сортировка" : "Sort"}
-                          <select
-                            value={block.sort?.field || "title"}
-                            onChange={(e) =>
-                              act(() =>
-                                updateBlocks(
-                                  selectedBoard.blocks.map((b, i) =>
-                                    i === index
-                                      ? {
-                                          ...b,
-                                          sort: {
-                                            field: e.target.value,
-                                            direction:
-                                              block.sort?.direction || "asc",
-                                          },
-                                        }
-                                      : b,
-                                  ),
-                                ),
-                              )
-                            }
-                          >
-                            {tableColumns.map((column) => (
-                              <option key={column} value={column}>
-                                {t(
-                                  column === "start_at"
-                                    ? "start"
-                                    : column === "due_at"
-                                      ? "due"
-                                      : column,
-                                )}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label>
-                          {settings.language === "ru"
-                            ? "Направление"
-                            : "Direction"}
-                          <select
-                            value={block.sort?.direction || "asc"}
-                            onChange={(e) =>
-                              act(() =>
-                                updateBlocks(
-                                  selectedBoard.blocks.map((b, i) =>
-                                    i === index
-                                      ? {
-                                          ...b,
-                                          sort: {
-                                            field: block.sort?.field || "title",
-                                            direction: e.target.value,
-                                          },
-                                        }
-                                      : b,
-                                  ),
-                                ),
-                              )
-                            }
-                          >
-                            <option value="asc">
-                              {settings.language === "ru"
-                                ? "По возрастанию"
-                                : "Ascending"}
-                            </option>
-                            <option value="desc">
-                              {settings.language === "ru"
-                                ? "По убыванию"
-                                : "Descending"}
-                            </option>
-                          </select>
-                        </label>
-                        <div className="panel table-scroll">
-                          <table>
-                            <thead>
-                              <tr>
-                                {(block.columns || tableColumns).map(
-                                  (column) => (
-                                    <th key={column} scope="col">
-                                      {t(
-                                        column === "start_at"
-                                          ? "start"
-                                          : column === "due_at"
-                                            ? "due"
-                                            : column,
-                                      )}
-                                    </th>
-                                  ),
-                                )}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {boardTasks
-                                .filter(
-                                  (x) =>
-                                    !selectedBoard.project_id ||
-                                    String(x.project_id) ===
-                                      String(selectedBoard.project_id),
-                                )
-                                .slice()
-                                .sort((a, b) => {
-                                  const field = block.sort?.field || "title";
-                                  const value = (x) =>
-                                    field === "project"
-                                      ? projectName(x.project_id)
-                                      : x[field] || "";
-                                  return (
-                                    String(value(a)).localeCompare(
-                                      String(value(b)),
-                                      locale,
-                                    ) *
-                                    (block.sort?.direction === "desc" ? -1 : 1)
-                                  );
-                                })
-                                .map((task) => (
-                                  <tr key={task.id}>
-                                    {(block.columns || tableColumns).map(
-                                      (column) => (
-                                        <td key={column}>
-                                          {column === "title" ? (
-                                            <button
-                                              className="link"
-                                              onClick={() =>
-                                                setModal({
-                                                  kind: "task",
-                                                  ...task,
-                                                })
-                                              }
-                                            >
-                                              {task.title}
-                                            </button>
-                                          ) : column === "status" ? (
-                                            t(task.status)
-                                          ) : column === "project" ? (
-                                            projectName(task.project_id)
-                                          ) : (
-                                            fmt(task[column])
-                                          )}
-                                        </td>
-                                      ),
-                                    )}
-                                  </tr>
-                                ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="kanban">
-                        {statuses.map((s) => (
-                          <div className="kanban-column" key={s}>
-                            <h3>
-                              <span className={"status-dot " + s} />
-                              {t(s)}{" "}
-                              <small>
-                                {
-                                  boardTasks.filter((x) => x.status === s)
-                                    .length
-                                }
-                              </small>
-                            </h3>
-                            {boardTasks
-                              .filter(
-                                (x) =>
-                                  x.status === s &&
-                                  (!selectedBoard.project_id ||
-                                    String(x.project_id) ===
-                                      String(selectedBoard.project_id)),
-                              )
-                              .map((task) => (
-                                <article className="kanban-card" key={task.id}>
-                                  <button
-                                    className="card-title"
-                                    onClick={() =>
-                                      setModal({ kind: "task", ...task })
-                                    }
-                                  >
-                                    {task.title}
-                                  </button>
-                                  <p>{projectName(task.project_id)}</p>
-                                  <select
-                                    aria-label={t("status")}
-                                    value={task.status}
-                                    onChange={(e) =>
-                                      changeStatus(task, e.target.value)
-                                    }
-                                  >
-                                    {statuses.map((x) => (
-                                      <option value={x} key={x}>
-                                        {t(x)}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </article>
-                              ))}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                ))}
+                <Boards language={settings.language} projectName={projectName} board={selectedBoard} tasks={boardTasks}
+                  onSaveBoard={blocks => act(() => updateBlocks(blocks))}
+                  onCreateCard={(blockId, columnId) => setModal({kind: "task", project_id: selectedBoard.project_id, boardLocation: {blockId, columnId, version: selectedBoard.version, key: crypto.randomUUID()}})}
+                  onOpenTask={task => setModal({kind: "task", ...task})}
+                  onMoveCard={(blockId, taskId, columnId, anchorId, placement) => act(async () => {
+                    const task = boardTasks.find(item => item.id === taskId);
+                    const result = await request(`/boards/${selectedBoard.id}/blocks/${blockId}/cards/${taskId}`, {method:"PATCH", body:JSON.stringify({version:selectedBoard.version, task_version:task.version, column_id:columnId, anchor_id:anchorId, placement})});
+                    setSelectedBoard(result.board);
+                    setBoardTasks(items => items.map(item => item.id === taskId ? result.task : item));
+                    reload();
+                  })} />
               </>
             ))}
           {(view === "calendar" || view === "gantt") && (
@@ -1781,6 +1251,7 @@ function App() {
                   timezone={settings.timezone}
                   t={t}
                   open={setModal}
+                  saveSchedule={async (task, start_at, end_at) => { await act(() => request(task.series_id ? `/series/${task.series_id}/occurrences/${task.occurrence_date}` : `/tasks/${task.id}`, {method:'PATCH', body:JSON.stringify(task.series_id ? {scope:'one', start_at, end_at, version:task.version} : {start_at, end_at, version:task.version})})); }}
                 />
               ) : (
                 <Gantt
@@ -1792,29 +1263,16 @@ function App() {
                   t={t}
                   open={setModal}
                   scale={scale}
-                  onUnscheduled={() => {
-                    setQuery(
-                      setSearchCondition(query, "scheduled", "no", lookup),
-                    );
-                    setView("tasks");
-                  }}
                 />
               )}
             </>
           )}
-          {view === "settings" && (
-            <Templates
-              request={request}
-              language={settings.language}
-              onApply={applyTemplate}
-              onEdit={(item) => applyTemplate(item, true)}
-              refresh={refresh}
-            />
-          )}
-          {view === "settings" && (
-            <section className="panel settings-panel">
+          {settingsOpen && (
+            <Dialog wide label={t("settings")} language={settings.language} onClose={() => setSettingsOpen(false)}>
+              <button type="button" className="icon-button" data-dialog-close aria-label={t("closeDialog")}>✕</button>
+              <div role="tablist" className="settings-tabs">{[["general", "Общие", "General"], ["custom", "Кастомизация", "Customization"], ["tasks", "Настройки задач", "Task settings"], ["api", "API", "API"]].map(([key, ru, en]) => <button type="button" role="tab" aria-selected={settingsTab === key} key={key} onClick={() => setSettingsTab(key)}>{settings.language === "ru" ? ru : en}</button>)}</div>
               <h2>{t("settings")}</h2>
-              <form
+              {settingsTab === "general" && <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   await act(async () => {
@@ -1847,7 +1305,7 @@ function App() {
                     list="timezones"
                   />
                   <datalist id="timezones">
-                    {(Intl.supportedValuesOf?.("timeZone") || ["UTC"]).map(
+                    {timezones.map(
                       (zone) => (
                         <option key={zone} value={zone} />
                       ),
@@ -1862,14 +1320,9 @@ function App() {
                       setSettings({ ...settings, theme: e.target.value })
                     }
                   >
-                    {["light", "dark", "sepia", "system"].map((x) => (
+                    {["system", "light", "dark", "sepia", "solarized-light", "solarized-dark", "nord", "dracula", "gruvbox-dark", "monokai", "high-contrast"].map((x) => (
                       <option value={x} key={x}>
                         {t(x)}
-                      </option>
-                    ))}
-                    {themes.map((x) => (
-                      <option value={x.id} key={x.id}>
-                        {x.name}
                       </option>
                     ))}
                   </select>
@@ -1877,45 +1330,24 @@ function App() {
                 <button className="primary" disabled={busy}>
                   {t("saveSettings")}
                 </button>
-              </form>
-              <SettingsDetails
+              </form>}
+              {settingsTab === "custom" && <CustomFieldEditor request={request} language={settings.language} />}
+              {["tasks", "api"].includes(settingsTab) && <SettingsDetails tab={settingsTab}
                 request={request}
                 language={settings.language}
-                theme={settings.theme}
                 onChanged={async () => {
-                  const [current, available] = await Promise.all([
-                    request("/settings"),
-                    request("/themes"),
-                  ]);
+                  const current = await request("/settings");
                   setSettings(current);
                   setTimezoneDraft(current.timezone);
-                  setThemes(available.items || available);
                   reload();
                 }}
-              />
-            </section>
+              />}
+            </Dialog>
           )}
         </div>
       </main>
       {modal && (
-        <div
-          className="overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setModal(null);
-          }}
-        >
-          <div
-            className="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={
-              modal.kind === "task"
-                ? t("newTask")
-                : modal.kind === "project"
-                  ? t("project")
-                  : t("boards")
-            }
-          >
+        <Dialog key={`${modal.kind}:${modal.id || 'new'}`} label={modal.kind === "task" ? t("newTask") : modal.kind === "project" ? t("project") : t("boards")} language={settings.language} dirty={draftFiles.length > 0} onClose={() => setModal(null)}>
             <div className="dialog-head">
               <h2>
                 {modal.id
@@ -1929,7 +1361,7 @@ function App() {
               <button
                 className="icon-button"
                 aria-label={t("closeDialog")}
-                onClick={() => setModal(null)}
+                data-dialog-close
               >
                 ✕
               </button>
@@ -1952,10 +1384,10 @@ function App() {
                   {t("title")}{" "}
                   <details className="help">
                     <summary aria-label={t("help")}>?</summary>
-                    <div>{t("helpText")}</div>
+                    <div>{quickInputHelp(settings.language)}</div>
                   </details>
                   <input
-                    autoFocus
+                    data-autofocus
                     name="title"
                     required
                     maxLength="500"
@@ -1975,6 +1407,7 @@ function App() {
                         ? "Применить быстрый ввод"
                         : "Apply quick input"}
                     </label>
+                    {useQuick && quick.recurrence && <button type="button" className="secondary" onClick={() => { setApplyRepeat(true); setRepeatEnabled(true); }}>{settings.language === "ru" ? "Применить повторение" : "Apply recurrence"}</button>}
                     {useQuick && (
                       <p>
                         {quick.errors.length
@@ -2000,6 +1433,9 @@ function App() {
                     rows="4"
                     defaultValue={modal.description || ""}
                   />
+                  <span className="attachment-picker">📎 <input type="file" multiple disabled={!attachmentLimits} accept={attachmentLimits?.content_types.join(",")} aria-label={settings.language === "ru" ? "Добавить вложения" : "Add attachments"} onChange={e => { const files = [...e.target.files]; const invalid = files.find(file => !attachmentLimits.content_types.includes(file.type) || file.size > attachmentLimits.max_bytes); if (invalid) setError(`${invalid.name}: ${settings.language === "ru" ? "недопустимый тип или размер файла" : "unsupported file type or size"}`); else setDraftFiles(current => [...current, ...files]); e.target.value = ""; }} /></span>
+                  {attachmentLimits && <small>{attachmentLimits.content_types.join(", ")} · {Math.floor(attachmentLimits.max_bytes / 1048576)} MB</small>}
+                  {draftFiles.map((file, i) => <span key={i}>{file.name} <button type="button" onClick={() => setDraftFiles(current => current.filter((_, n) => n !== i))}>×</button></span>)}
                 </label>
                 <div className="form-grid">
                   <label>
@@ -2051,61 +1487,32 @@ function App() {
                       ))}
                     </select>
                   </label>
-                  <fieldset>
-                    <legend>{t("tags")}</legend>
-                    {lookup.tags.map((tag) => <label key={tag.id}><input type="checkbox" name="tags" value={tag.id} defaultChecked={modal.tags?.includes(tag.id)} /> {tag.name}</label>)}
-                  </fieldset>
-                  <label>
-                    {t("start")}
-                    <input
-                      type="datetime-local"
-                      name="start_at"
-                      defaultValue={localInput(
-                        modal.start_at,
-                        settings.timezone,
-                      )}
-                    />
-                  </label>
-                  <label>
-                    {t("end")}
-                    <input
-                      type="datetime-local"
-                      name="end_at"
-                      defaultValue={localInput(modal.end_at, settings.timezone)}
-                    />
-                  </label>
-                  <label>
-                    {t("due")}
-                    <input
-                      type="datetime-local"
-                      name="due_at"
-                      defaultValue={localInput(modal.due_at, settings.timezone)}
-                    />
-                  </label>
+                  <CustomValues fields={customFields} values={modal.custom_values} request={request} localInput={localInput} timezone={settings.timezone} language={settings.language} />
+                  <TagInput tags={lookup.tags} selected={modal.tags || []} label={t("tags")} />
+                  <DateTimeField name="start_at" label={t("start")} initial={localInput(modal.start_at || (!modal.id ? draftStart.toISOString() : null), settings.timezone)} locale={locale} onChange={() => { touchedDates.current.add("start_at"); setScheduleTouched(true); }} />
+                  <DateTimeField name="end_at" label={t("end")} initial={localInput(modal.end_at || (!modal.id ? new Date(draftStart.getTime() + 1800000).toISOString() : null), settings.timezone)} locale={locale} onChange={() => { touchedDates.current.add("end_at"); setScheduleTouched(true); }} />
                 </div>
                 {!modal.id && (
-                  <details className="repeat-fields">
-                    <summary>
-                      {settings.language === "ru" ? "Повторение" : "Repeat"}
-                    </summary>
+                  <div className="repeat-fields">
                     <label>
                       <input
                         type="checkbox"
                         name="repeat"
                         value="yes"
-                        defaultChecked={!!modal.recurrence}
+                        checked={repeatEnabled}
+                        onChange={e => setRepeatEnabled(e.target.checked)}
                       />
                       {settings.language === "ru"
                         ? "Повторять задачу"
                         : "Repeat task"}
                     </label>
-                    <div className="form-grid">
+                    {repeatEnabled && <React.Fragment key={applyRepeat ? "quick" : "manual"}><div className="form-grid">
                       <label>
                         {t("start")}
                         <input
                           type="date"
                           name="repeat_date"
-                          defaultValue={modal.template?.data.recurrence?.start_date || date}
+                          defaultValue={(applyRepeat && quick.recurrence?.start_date) || date}
                         />
                       </label>
                       <label>
@@ -2114,7 +1521,7 @@ function App() {
                           type="time"
                           name="repeat_time"
                           defaultValue={
-                            modal.recurrence?.local_time?.slice(0, 5) || "09:00"
+                            (applyRepeat && quick.recurrence?.local_time?.slice(0, 5)) || modal.recurrence?.local_time?.slice(0, 5) || "09:00"
                           }
                         />
                       </label>
@@ -2125,9 +1532,9 @@ function App() {
                         <input
                           type="number"
                           name="repeat_interval"
-                          min="1"
+                          min="1" max="520" step="1" required
                           defaultValue={modal.recurrence?.interval_weeks || 1}
-                        />
+                        /><small>1–520, целое / integer</small>
                       </label>
                       <label>
                         {settings.language === "ru"
@@ -2136,20 +1543,11 @@ function App() {
                         <input
                           type="number"
                           name="repeat_duration"
-                          min="10"
+                          min="10" max="525600" step="1" required
                           defaultValue={
-                            modal.recurrence?.duration_minutes || 10
+                            modal.recurrence?.duration_minutes || 30
                           }
-                        />
-                      </label>
-                      <label>
-                        {settings.language === "ru" ? "Количество" : "Count"}
-                        <input
-                          type="number"
-                          name="repeat_count"
-                          min="1"
-                          defaultValue={modal.recurrence?.count || ""}
-                        />
+                        /><small>10–525600, целое / integer</small>
                       </label>
                       <label>
                         {settings.language === "ru" ? "До даты" : "Until date"}
@@ -2166,28 +1564,17 @@ function App() {
                             type="checkbox"
                             name="repeat_day"
                             value={i + 1}
-                            defaultChecked={modal.recurrence?.weekdays?.includes(
+                            defaultChecked={((applyRepeat && quick.recurrence) || modal.recurrence)?.weekdays?.includes(
                               i + 1,
                             )}
                           />
                           {day}
                         </label>
                       ))}
-                    </div>
-                  </details>
+                    </div></React.Fragment>}
+                  </div>
                 )}
                 <div className="dialog-actions">
-                  {modal.id && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={saveTemplate}
-                    >
-                      {settings.language === "ru"
-                        ? "Сохранить шаблон"
-                        : "Save template"}
-                    </button>
-                  )}
                   {modal.id && (
                     <button
                       type="button"
@@ -2214,7 +1601,7 @@ function App() {
                   <button
                     type="button"
                     className="secondary"
-                    onClick={() => setModal(null)}
+                    data-dialog-close
                   >
                     {t("cancel")}
                   </button>
@@ -2230,7 +1617,7 @@ function App() {
                 <label>
                   {t("name")}
                   <input
-                    autoFocus
+                    data-autofocus
                     name="title"
                     required
                     maxLength="200"
@@ -2303,17 +1690,6 @@ function App() {
                   </label>
                 )}
                 <div className="dialog-actions">
-                  {modal.id && modal.kind === "project" && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={saveTemplate}
-                    >
-                      {settings.language === "ru"
-                        ? "Сохранить шаблон"
-                        : "Save template"}
-                    </button>
-                  )}
                   {modal.id && (
                     <button
                       type="button"
@@ -2365,7 +1741,7 @@ function App() {
                   <button
                     type="button"
                     className="secondary"
-                    onClick={() => setModal(null)}
+                    data-dialog-close
                   >
                     {t("cancel")}
                   </button>
@@ -2403,8 +1779,7 @@ function App() {
                 }}
               />
             )}
-          </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

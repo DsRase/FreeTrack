@@ -21,11 +21,8 @@ export default function SeriesFollowing({
     ])
       .then(([series, preview]) => {
         if (active) {
-          setRule({
-            ...series.rule,
-            start_date: occurrence.occurrence_date,
-            count: preview.remaining_count,
-          });
+          const { count, ...existing } = series.rule;
+          setRule({ ...existing, start_date: occurrence.occurrence_date, until_date: existing.until_date || (count ? preview.last_occurrence_date : null) });
           setExceptions(preview.items);
         }
       })
@@ -80,7 +77,8 @@ export default function SeriesFollowing({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            submit("PATCH", rule);
+            if (!/^\d+$/.test(String(rule.interval_weeks)) || Number(rule.interval_weeks) < 1 || Number(rule.interval_weeks) > 520 || !/^\d+$/.test(String(rule.duration_minutes)) || Number(rule.duration_minutes) < 10 || Number(rule.duration_minutes) > 525600) { setError(ru ? "Укажите целые значения в допустимом диапазоне" : "Enter whole numbers within the allowed range"); return; }
+            submit("PATCH", { ...rule, interval_weeks: Number(rule.interval_weeks), duration_minutes: Number(rule.duration_minutes) });
           }}
         >
           <p>
@@ -120,48 +118,32 @@ export default function SeriesFollowing({
               <input
                 type="number"
                 min="1"
-                max="520"
+                max="520" step="1"
                 required
                 value={rule.interval_weeks}
                 onChange={(e) =>
-                  setRule({ ...rule, interval_weeks: Number(e.target.value) })
+                  setRule({ ...rule, interval_weeks: e.target.value })
                 }
-              />
+              /><small>1–520, {ru ? "целое" : "integer"}</small>
             </label>
             <label>
               {ru ? "Длительность, мин" : "Duration, min"}
               <input
                 type="number"
                 min="10"
-                max="525600"
+                max="525600" step="1"
                 required
                 value={rule.duration_minutes}
                 onChange={(e) =>
-                  setRule({ ...rule, duration_minutes: Number(e.target.value) })
+                  setRule({ ...rule, duration_minutes: e.target.value })
                 }
-              />
+              /><small>10–525600, {ru ? "целое" : "integer"}</small>
             </label>
             <label>
               {ru ? "Часовой пояс" : "Time zone"}
               <input
-                required
+                readOnly
                 value={rule.timezone}
-                onChange={(e) => setRule({ ...rule, timezone: e.target.value })}
-              />
-            </label>
-            <label>
-              {ru ? "Количество" : "Count"}
-              <input
-                type="number"
-                min="1"
-                value={rule.count || ""}
-                onChange={(e) =>
-                  setRule({
-                    ...rule,
-                    count: e.target.value ? Number(e.target.value) : null,
-                    until_date: null,
-                  })
-                }
               />
             </label>
             <label>
@@ -174,7 +156,6 @@ export default function SeriesFollowing({
                   setRule({
                     ...rule,
                     until_date: e.target.value || null,
-                    count: null,
                   })
                 }
               />

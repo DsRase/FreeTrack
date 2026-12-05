@@ -1,6 +1,6 @@
 import re
 from typing import Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -11,6 +11,7 @@ from .auth import Access, Owner, require_access, require_owner
 from .db import Base, get_db, new_id
 
 router = APIRouter(prefix="/api/v1", tags=["settings"])
+BUILTIN_THEMES = {"system", "light", "dark", "sepia", "solarized-light", "solarized-dark", "nord", "dracula", "gruvbox-dark", "monokai", "high-contrast"}
 
 
 class Theme(Base):
@@ -31,9 +32,7 @@ class SettingsInput(BaseModel):
     @field_validator("timezone")
     @classmethod
     def timezone_exists(cls, value):
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
+        if value not in available_timezones():
             raise ValueError("Invalid timezone")
         return value
 
@@ -70,15 +69,20 @@ def theme_json(t):
     return {key: getattr(t, key) for key in ("id", "name", "background", "surface", "text", "accent")}
 
 
+@router.get("/timezones")
+def list_timezones(access: Access = Depends(require_access)):
+    return sorted(available_timezones())
+
+
 @router.get("/settings")
 def get_settings(access: Access = Depends(require_access), db: Session = Depends(get_db)):
     owner = db.get(Owner, access.actor_id)
-    return {"language": owner.language, "timezone": owner.timezone, "theme": owner.theme}
+    return {"language": owner.language, "timezone": owner.timezone, "theme": owner.theme if owner.theme in BUILTIN_THEMES else "system"}
 
 
 @router.put("/settings")
 def update_settings(body: SettingsInput, access: Access = Depends(require_access), db: Session = Depends(get_db)):
-    if body.theme not in ("light", "dark", "sepia", "system") and not db.get(Theme, body.theme):
+    if body.theme not in BUILTIN_THEMES:
         raise HTTPException(422, "Unknown theme")
     owner = db.get(Owner, access.actor_id)
     owner.language, owner.timezone, owner.theme = body.language, body.timezone, body.theme
@@ -89,36 +93,3 @@ def update_settings(body: SettingsInput, access: Access = Depends(require_access
 @router.get("/themes")
 def list_themes(access: Access = Depends(require_access), db: Session = Depends(get_db)):
     return [theme_json(t) for t in db.scalars(select(Theme)).all()]
-
-
-@router.post("/themes", status_code=201)
-def create_theme(body: ThemeInput, access: Access = Depends(require_access), db: Session = Depends(get_db)):
-    body.validate_contrast()
-    theme = Theme(**body.model_dump())
-    db.add(theme)
-    db.commit()
-    return theme_json(theme)
-
-
-@router.put("/themes/{theme_id}")
-def update_theme(theme_id: str, body: ThemeInput, access: Access = Depends(require_access), db: Session = Depends(get_db)):
-    body.validate_contrast()
-    theme = db.get(Theme, theme_id)
-    if not theme:
-        raise HTTPException(404, "Not found")
-    for key, value in body.model_dump().items():
-        setattr(theme, key, value)
-    db.commit()
-    return theme_json(theme)
-
-
-@router.delete("/themes/{theme_id}", status_code=204)
-def delete_theme(theme_id: str, access: Access = Depends(require_owner), db: Session = Depends(get_db)):
-    theme = db.get(Theme, theme_id)
-    if not theme:
-        raise HTTPException(404, "Not found")
-    owner = db.get(Owner, access.actor_id)
-    if owner.theme == theme_id:
-        owner.theme = "light"
-    db.delete(theme)
-    db.commit()

@@ -102,8 +102,27 @@ curl -X POST -H "Authorization: Bearer $FREETRACK_TOKEN" -H 'Content-Type: appli
 
 Передавайте возвращённый курсор в `cursor` для следующей страницы. Повтор создания с тем же ключом и телом в течение 24 часов возвращает прежний результат; используйте новый уникальный ключ для другой операции. Вход браузера выполняется через `POST /api/v1/auth/login` с JSON `{"password":"..."}` и заголовком `Origin`, совпадающим с `APP_ORIGIN`; для последующих изменений сессии нужен возвращённый `csrf_token` в `X-CSRF-Token`.
 
+Чтобы прочитать активные задачи в ручном порядке, передайте `scope=active&sort=manual`. Для закрытых задач и отдельных закрытых вхождений используйте `scope=archive` со своим курсором. `/task-filters` возвращает доступные поля, их типы и операторы. Условия в `filters` применяются совместно. Пользовательское поле использует стабильный ключ из реестра, а ссылки принимают идентификаторы.
+
+```sh
+curl -G -H "Authorization: Bearer $FREETRACK_TOKEN" \
+  --data-urlencode 'scope=archive' \
+  --data-urlencode 'filters=[{"field":"title","op":"contains","value":"отчёт"}]' \
+  http://localhost:8080/api/v1/tasks
+```
+
+`PATCH /tasks/order` принимает `task_id`, `anchor_id`, `placement` (`before` или `after`) и `version` из `order_version` списка. При HTTP 409 заново прочитайте список и повторите выбранное перемещение с актуальной версией. Для переноса задачи между двумя проектами передайте в `PATCH /tasks/{id}` её `version`, новый `project_id` и `confirm_move: true`.
+
+`PATCH /boards/{id}` сохраняет `blocks` по `version` доски. Блоки в 12-колоночной сетке имеют постоянные `id` и геометрию `x`, `y`, `w`, `h`. Существующие блоки получат геометрию при обновлении. `POST /boards/{id}/blocks/{block}/cards` принимает `version`, `column_id`, объект `task` и заголовок `Idempotency-Key`. Он возвращает `{board, task}` после успешного создания и размещения. Перенос карточки через `PATCH /boards/{id}/blocks/{block}/cards/{task}` принимает `version` доски, `task_version`, `column_id`, необязательный `anchor_id` и `placement`. Перенос в штатную колонку и запись смены статуса выполняются в одной транзакции.
+
+Календарь `/calendar` исключает интервалы длиннее 24 фактических часов. Передайте `view=gantt` для выборки с длинными задачами. Для переноса одного вхождения отправьте `PATCH /series/{id}/occurrences/{day}` с `scope: "one"`, `version` из строки календаря и обеими датами с часовыми поясами.
+
+`GET /attachment-limits` возвращает актуальные типы и лимит. Загружайте файл полем `file` в `multipart/form-data` на `/tasks/{id}/attachments`. PDF и UTF-8-файлы TXT и CSV выдаются для скачивания. Запрос объекта проходит ту же проверку доступа, что и запрос карточки.
+
+Сохранённые отдельные сроки `due_at` читаются и участвуют в расчёте просрочки. Для явной отмены старого срока передайте `due_at: null`. Новые интервалы используют `end_at`, а новые правила повторения принимают включительную `until_date` или остаются бессрочными. Сохранённые правила с `count` продолжают действовать. `/templates` и `/themes` доступны для чтения прежних записей. Запись старого формата срока или повтора возвращает HTTP 422. Удалённые маршруты записи шаблонов и тем возвращают HTTP 405 для существующих URL чтения.
+
 Для MCP установите Python 3.12 и `uv`, затем в `backend` выполните `uv sync --locked`. Укажите MCP-клиенту команду `backend/.venv/bin/freetrack-mcp` с абсолютным путём и переменные `FREETRACK_API_URL` (HTTPS для удалённого сервера, HTTP допустим только для loopback) и `FREETRACK_TOKEN_FILE` (абсолютный путь к закрытому файлу с токеном). Сервер использует stdio и тот же REST API. Токен можно отозвать в настройках.
 
 ## Локальная разработка
 
-В `backend`: `uv sync --locked`, затем настройте переменные подключения к PostgreSQL и S3, выполните `uv run alembic upgrade head` и `uv run uvicorn freetrack.main:app --reload`. Для интерфейса в `frontend`: `npm ci` и `npm run dev`. Vite проксирует `/api` на `localhost:8000`; установите `DEV_ORIGIN=http://localhost:5173` и `APP_ORIGIN=http://localhost:5173` для backend. Для полного сценария с вложениями нужны доступные PostgreSQL и приватный S3. Тесты: `cd backend && uv run --locked pytest` и `node frontend/src/input.test.js`.
+В `backend`: `uv sync --locked`, затем настройте переменные подключения к PostgreSQL и S3, выполните `uv run alembic upgrade head` и `uv run uvicorn freetrack.main:app --reload`. Для интерфейса в `frontend`: `npm ci` и `npm run dev`. Vite проксирует `/api` на `localhost:8000`; установите `DEV_ORIGIN=http://localhost:5173` и `APP_ORIGIN=http://localhost:5173` для backend. Для полного сценария с вложениями нужны доступные PostgreSQL и приватный S3. Тесты: `cd backend && uv run --locked pytest` и `node --test frontend/src/*.test.js` из корня репозитория.

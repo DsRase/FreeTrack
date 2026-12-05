@@ -125,3 +125,24 @@ export function calendarRange(from, to) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 366 * 86400000) return null;
   return {from_at: new Date(start).toISOString(), to_at: new Date(end).toISOString()};
 }
+
+export function quickInputHelp(language) {
+  const markers = Object.keys(keys).filter(key => ['project_id', 'type_id', 'tag_id', 'priority_id', 'date', 'time'].includes(keys[key]));
+  return `${markers.join(', ')} · ${Object.keys(days).join(', ')} · ${language === 'ru' ? 'каждый' : 'every'} · YYYY-MM-DD · HH:MM`;
+}
+
+export function localDateTimeToISO(value, timezone) {
+  if (!value) return null;
+  const wall = Date.parse(`${value}:00Z`);
+  if (!Number.isFinite(wall)) return null;
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  const stamp = instant => {
+    const p = Object.fromEntries(format.formatToParts(new Date(instant)).filter(x => x.type !== 'literal').map(x => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  };
+  const offsets = new Set();
+  for (let hour = -36; hour <= 36; hour += 6) { const sample = wall + hour * 3600000; offsets.add(stamp(sample) - sample); }
+  const candidates = [...offsets].map(offset => { const instant = wall - offset; return { instant, difference: stamp(instant) - wall }; });
+  const valid = candidates.filter(candidate => candidate.difference >= 0).sort((a, b) => a.difference - b.difference || a.instant - b.instant);
+  return valid.length ? new Date(valid[0].instant).toISOString() : null;
+}

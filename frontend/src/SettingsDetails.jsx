@@ -28,15 +28,12 @@ const messages = {
   }
 };
 
-const blankTheme = { name: '', background: '#ffffff', surface: '#f5f5f5', text: '#111111', accent: '#315fbd' };
 const json = (method, body) => ({ method, body: JSON.stringify(body) });
 
-export default function SettingsDetails({ request, language, theme, onChanged }) {
+export default function SettingsDetails({ request, language, tab, onChanged }) {
   const t = messages[language] || messages.ru;
-  const [themes, setThemes] = useState([]);
   const [tokens, setTokens] = useState([]);
   const [taxonomy, setTaxonomy] = useState([]);
-  const [themeForm, setThemeForm] = useState(blankTheme);
   const [tokenForm, setTokenForm] = useState({ name: '', scope: 'read', expires_at: '' });
   const [secret, setSecret] = useState('');
   const [forms, setForms] = useState({ type: '', priority: '', tag: '' });
@@ -48,10 +45,9 @@ export default function SettingsDetails({ request, language, theme, onChanged })
   const [busy, setBusy] = useState(false);
 
   async function load() {
-    const [themeData, tokenData, taxonomyData] = await Promise.all([
-      request('/themes'), request('/auth/tokens'), request('/taxonomy')
+    const [tokenData, taxonomyData] = await Promise.all([
+      request('/auth/tokens'), request('/taxonomy')
     ]);
-    setThemes(themeData);
     setTokens(tokenData);
     setTaxonomy(taxonomyData.items);
   }
@@ -72,15 +68,6 @@ export default function SettingsDetails({ request, language, theme, onChanged })
     } finally {
       setBusy(false);
     }
-  }
-
-  async function saveTheme(event) {
-    event.preventDefault();
-    const { id, ...body } = themeForm;
-    await run(async () => {
-      await request(id ? `/themes/${id}` : '/themes', json(id ? 'PUT' : 'POST', body));
-      setThemeForm(blankTheme);
-    }, true);
   }
 
   async function createToken(event) {
@@ -123,22 +110,7 @@ export default function SettingsDetails({ request, language, theme, onChanged })
   return <div className="settings-details">
     {error && <div role="alert" className="settings-details-error">{t.error}: {error} <button type="button" onClick={() => run(() => load())}>{t.retry}</button></div>}
     {loading ? <p>{t.loading}</p> : <>
-      <section className="panel settings-details-section">
-        <h2>{t.themes}</h2>
-        <ul className="settings-details-list">{themes.map(item => <li key={item.id}>
-          <span>{item.name}{theme === item.id ? ` (${t.current})` : ''}</span>
-          <button type="button" disabled={busy} onClick={() => setThemeForm(item)}>{t.edit}</button>
-          <button type="button" disabled={busy} onClick={() => { if (window.confirm(t.confirmTheme)) run(() => request(`/themes/${item.id}`, { method: 'DELETE' }), true); }}>{t.delete}</button>
-        </li>)}</ul>
-        <form onSubmit={saveTheme} className="settings-details-form">
-          <h3>{themeForm.id ? t.editTheme : t.newTheme}</h3>
-          <label>{t.name}<input required maxLength={100} value={themeForm.name} onChange={e => setThemeForm({ ...themeForm, name: e.target.value })}/></label>
-          <div className="settings-details-colors">{['background', 'surface', 'text', 'accent'].map(key => <label key={key}>{t[key]}<input type="color" value={themeForm[key]} onChange={e => setThemeForm({ ...themeForm, [key]: e.target.value })}/></label>)}</div>
-          <div className="settings-details-preview" style={{ background: themeForm.background, color: themeForm.text }}><strong>{t.preview}</strong><div style={{ background: themeForm.surface, color: themeForm.text }}>{t.sample} <span style={{ borderColor: themeForm.accent }}>{t.save}</span></div></div>
-          <div><button className="primary" disabled={busy}>{t.save}</button>{themeForm.id && <button type="button" onClick={() => setThemeForm(blankTheme)}>{t.cancel}</button>}</div>
-        </form>
-      </section>
-      <section className="panel settings-details-section">
+      {tab === "api" && <section className="panel settings-details-section">
         <h2>{t.tokens}</h2>
         {secret && <div className="settings-details-secret" role="status"><p>{t.secret}</p><code>{secret}</code><button type="button" onClick={() => setSecret('')}>{t.dismiss}</button></div>}
         <ul className="settings-details-list">{tokens.map(item => <li key={item.id}><span>{item.name} · {t[item.scope]} · {new Date(item.expires_at).toLocaleString(language === 'en' ? 'en-GB' : 'ru-RU')}</span><button type="button" disabled={busy} onClick={() => { if (window.confirm(t.confirmRevoke)) run(() => request(`/auth/tokens/${item.id}`, { method: 'DELETE' })); }}>{t.revoke}</button></li>)}</ul>
@@ -148,8 +120,8 @@ export default function SettingsDetails({ request, language, theme, onChanged })
           <label>{t.expires}<input type="datetime-local" required value={tokenForm.expires_at} onChange={e => setTokenForm({ ...tokenForm, expires_at: e.target.value })}/></label>
           <button className="primary" disabled={busy}>{t.createToken}</button>
         </form>
-      </section>
-      {['type', 'priority', 'tag'].map(kind => <section key={kind} className="panel settings-details-section">
+      </section>}
+      {tab === "tasks" && ['type', 'priority', 'tag'].map(kind => <section key={kind} className="panel settings-details-section">
         <h2>{t[{ type: 'types', priority: 'priorities', tag: 'tags' }[kind]]}</h2>
         <ul className="settings-details-list">{taxonomy.filter(x => x.kind === kind).sort((a, b) => a.position - b.position || a.name.localeCompare(b.name)).map(item => <li key={item.id}>
           <span>{item.name}{item.is_default ? ` (${t.default})` : ''}{kind === 'priority' ? ` · ${item.position}` : ''}</span>

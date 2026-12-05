@@ -1,5 +1,7 @@
 """Private image attachments and retryable object cleanup."""
+import csv
 import io
+import re
 import os
 import struct
 import warnings
@@ -20,6 +22,8 @@ from .domain import Task, get_item
 router = APIRouter(prefix='/api/v1', tags=['attachments'])
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PIXELS = 25_000_000
+csv.field_size_limit(MAX_BYTES)
+DOCUMENTS = {'.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv'}
 FORMATS = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp'}
 
 
@@ -97,14 +101,51 @@ def list_attachments(task_id: str, db: Session = Depends(get_db), access: Access
     return {'items': [metadata(item) for item in items]}
 
 
+@router.get('/attachment-limits')
+def attachment_limits(access: Access = Depends(require_access)):
+    return {'max_bytes': MAX_BYTES, 'content_types': list(FORMATS.values()) + list(DOCUMENTS.values())}
+
+
+def file_bytes(data, name, declared_type):
+    extension = os.path.splitext(name)[1].lower()
+    if extension not in DOCUMENTS:
+        clean, content_type = image_bytes(data)
+        if declared_type != content_type:
+            raise HTTPException(422, 'Тип файла не соответствует содержимому')
+        return clean, content_type
+    content_type = DOCUMENTS[extension]
+    if declared_type != content_type:
+        raise HTTPException(422, 'Тип файла не соответствует расширению')
+    if extension == '.pdf':
+        if not re.match(rb'%PDF-(?:1\.[0-7]|2\.0)[\r\n]', data) or not re.search(rb'(?:^|[\r\n])%%EOF[\x00\x09\x0a\x0c\x0d\x20]*\Z', data):
+            raise HTTPException(422, 'Некорректный PDF')
+    else:
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise HTTPException(422, 'Документ должен быть в кодировке UTF-8')
+        if any(ord(c) < 32 and c not in '\n\r\t' for c in text):
+            raise HTTPException(422, 'Некорректный текстовый документ')
+        if re.search(r'<\s*(?:!doctype\s+html\b|/?(?:html|head|body|svg|script)(?:\s|/?>))', text, re.IGNORECASE):
+            raise HTTPException(422, 'HTML и SVG не являются текстовыми документами')
+        if extension == '.csv':
+            try:
+                for _ in csv.reader(io.StringIO(text, newline=''), strict=True):
+                    pass
+            except csv.Error:
+                raise HTTPException(422, 'Некорректный CSV')
+    return data, content_type
+
+
 @router.post('/tasks/{task_id}/attachments', status_code=201)
 def upload_attachment(task_id: str, file: UploadFile = File(...), db: Session = Depends(get_db), access: Access = Depends(require_access)):
     get_item(db, Task, task_id, access)
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, 'Максимальный размер файла — 10 МБ')
-    data, content_type = image_bytes(data)
-    name = os.path.basename((file.filename or 'image').replace('\\', '/'))[:255] or 'image'
+    name = os.path.basename((file.filename or 'file').replace('\\', '/'))[:255] or 'file'
+    name = ''.join(c for c in name if ord(c) >= 32 and ord(c) != 127) or 'file'
+    data, content_type = file_bytes(data, name, file.content_type)
     item = Attachment(id=new_id(), task_id=task_id, name=name, content_type=content_type, size=len(data), state='pending')
     db.add(item)
     db.commit()
@@ -142,7 +183,7 @@ def get_attachment(task_id: str, attachment_id: str, download: bool = False, db:
     except Exception:
         raise HTTPException(503, 'Не удалось прочитать вложение')
     from urllib.parse import quote
-    disposition = 'attachment' if download else 'inline'
+    disposition = 'attachment' if download or item.content_type in DOCUMENTS.values() else 'inline'
     return Response(data, media_type=item.content_type, headers={'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(item.name, safe='')}", 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
 
 

@@ -18,6 +18,7 @@ over a year, and 200 weekly series split between finite and indefinite rules.
 import argparse
 import concurrent.futures
 import ipaddress
+import json
 import math
 import sys
 import time
@@ -31,7 +32,7 @@ from sqlalchemy import insert, select, text
 from freetrack.auth import Owner, Token, digest, now
 from freetrack.db import SessionLocal, engine, new_id
 from freetrack.domain import Project, Task, TaskEvent, Taxonomy
-from freetrack.schedule import Series
+from freetrack.schedule import ExceptionItem, Series
 
 WEEK = datetime(2026, 1, 5, tzinfo=timezone.utc)
 USER_TABLES = ('projects', 'tasks', 'task_events', 'task_links', 'boards',
@@ -76,13 +77,13 @@ def seed(base, token):
         workspace, type_id = owner.workspace_id, types[0].id
         projects = [dict(id=new_id(), workspace_id=workspace, title=f'Benchmark project {i:03}') for i in range(100)]
         db.execute(insert(Project), projects)
-        tasks, events, series = [], [], []
+        tasks, events, series, exceptions = [], [], [], []
         for i in range(25_000):
             task_id = new_id()
             project_id = projects[i % 100]['id']
-            status = 'done' if i < 5_000 else 'todo'
+            status = 'done' if 200 <= i < 5_000 else 'todo'
             task = dict(id=task_id, workspace_id=workspace, project_id=project_id,
-                        type_id=type_id, title=f'{"needle " if i % 10 == 0 else ""}Benchmark task {i:05}',
+                        type_id=type_id, title=f'{"needle " if i % 10 == 0 else ""}Benchmark {"series" if i < 200 else "task"} {i:05}',
                         status=status, created_at=WEEK - timedelta(days=i % 365))
             if i % 5 == 0 and i >= 200:
                 start = WEEK + timedelta(days=(i * 37 % 365) - 182, hours=i % 24)
@@ -90,18 +91,24 @@ def seed(base, token):
             tasks.append(task)
             events.append(dict(id=new_id(), workspace_id=workspace, task_id=task_id,
                                project_id=project_id, event='created', created_at=task['created_at']))
-            if i < 5_000:
+            if status == 'done':
                 events.append(dict(id=new_id(), workspace_id=workspace, task_id=task_id,
                                    project_id=project_id, event='done', created_at=WEEK))
             if i < 200:
                 rule = dict(start_date='2025-12-01', weekdays=[i % 7 + 1], interval_weeks=1,
                             local_time='09:00:00', duration_minutes=60, timezone='UTC',
                             count=12 if i % 2 == 0 else None, until_date=None)
-                series.append(dict(id=new_id(), workspace_id=workspace, task_id=task_id, rule=rule))
+                series_id = new_id()
+                series.append(dict(id=series_id, workspace_id=workspace, task_id=task_id, rule=rule))
+                if i < 100:
+                    exceptions.append(dict(id=new_id(), series_id=series_id,
+                                           occurrence_date=(WEEK + timedelta(days=i % 7)).date(),
+                                           status='done', cancelled=False))
         db.execute(insert(Task), tasks)
         db.execute(insert(TaskEvent), events)
         db.execute(insert(Series), series)
-    print('Seed committed: 25000 tasks, 100 projects, 30000 events, 200 series (100 finite, 100 indefinite).')
+        db.execute(insert(ExceptionItem), exceptions)
+    print('Seed committed: 25000 tasks, 100 projects, 29800 events, 200 series (100 finite, 100 indefinite), 100 closed occurrences.')
 
 
 def measure(base, token, name, path, params):
@@ -116,8 +123,16 @@ def measure(base, token, name, path, params):
           f'items/page={lengths}, total={totals}, limit=50')
     if len(totals) != 1 or len(lengths) != 1 or totals[0] == 0:
         raise RuntimeError(f'{name}: inconsistent or empty response')
-    if name == 'tasks' and lengths != [50]:
-        raise RuntimeError('tasks: response is not a full page')
+    pages = [[item['id'] for item in result[1]['items']] for result in results]
+    if lengths != [50] or any(page != pages[0] for page in pages):
+        raise RuntimeError(f'{name}: first page is incomplete or unstable')
+    second_params = dict(params, offset=50)
+    _, second = fetch(base, token, path, second_params)
+    _, repeated = fetch(base, token, path, second_params)
+    second_ids = [item['id'] for item in second['items']]
+    if (len(second_ids) != 50 or second_ids != [item['id'] for item in repeated['items']]
+            or len(set(pages[0] + second_ids)) != 100 or second['total'] != totals[0]):
+        raise RuntimeError(f'{name}: second page is incomplete, unstable or overlaps the first')
 
 
 def main():
@@ -142,7 +157,9 @@ def main():
             raise RuntimeError('Token file must contain one token')
         base = args.base_url.rstrip('/')
         seed(base, token)
-        measure(base, token, 'tasks', 'tasks', {'q': 'needle', 'limit': 50})
+        measure(base, token, 'tasks', 'tasks', {'q': 'needle', 'limit': 50,
+                'filters': json.dumps([{'field': 'status', 'op': 'eq', 'value': 'todo'}])})
+        measure(base, token, 'archive', 'tasks', {'q': 'Benchmark series', 'scope': 'archive', 'limit': 50})
         measure(base, token, 'calendar', 'calendar', {'from_at': WEEK.isoformat(),
                 'to_at': (WEEK + timedelta(days=7)).isoformat(), 'limit': 50})
     except (RuntimeError, OSError) as exc:

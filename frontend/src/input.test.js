@@ -37,3 +37,10 @@ test('bounded list range uses calendar only within its limit', () => {
   assert.equal(calendarRange('2026-01-01T00:00:00Z', null), null);
   assert.equal(calendarRange('2026-01-01T00:00:00Z', '2027-01-02T00:00:00Z'), null);
 });
+
+test('local date conversion handles DST gaps and chooses the first repeated time', async () => {
+  const { localDateTimeToISO } = await import('./input.js');
+  assert.equal(localDateTimeToISO('2026-03-29T02:30', 'Europe/Berlin'), '2026-03-29T01:30:00.000Z');
+  assert.equal(localDateTimeToISO('2026-10-25T02:30', 'Europe/Berlin'), '2026-10-25T00:30:00.000Z');
+  assert.equal(localDateTimeToISO('2026-01-01T00:00', 'UTC'), '2026-01-01T00:00:00.000Z');
+});
